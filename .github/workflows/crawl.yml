@@ -13,10 +13,13 @@ on:
 concurrency:
   group: crawl
   cancel-in-progress: false
+permissions:
+  contents: read
+  actions: write          # to start the next run while the first pass is unfinished
 jobs:
   crawl:
     runs-on: ubuntu-latest
-    timeout-minutes: 55
+    timeout-minutes: 58
     steps:
       - uses: actions/checkout@v4
       - id: week
@@ -31,7 +34,15 @@ jobs:
         if: steps.osm.outputs.cache-hit != 'true'
         run: python3 -I crawler/fetch_osm.py --force
       - name: Crawl + rebuild + upload
+        id: crawl
         env:
           SVITLO_TOKEN: ${{ secrets.SVITLO_TOKEN }}
           SVITLO_URL: https://svitlolviv.gandrij549.workers.dev
-        run: python3 -I crawler/crawl_ci.py --minutes "${{ github.event.inputs.minutes || '45' }}"
+        run: python3 -I crawler/crawl_ci.py --minutes "${{ github.event.inputs.minutes || '50' }}"
+      # first pass: chain runs back to back (one at a time - the concurrency group queues them) until every
+      # street was fetched once; the crawler itself keeps the polite pace
+      - name: Continue the first pass
+        if: steps.crawl.outputs.more == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run crawl.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" -f minutes=50

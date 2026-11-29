@@ -105,6 +105,8 @@ def main():
     left = sum(1 for s in order if str(s["id"]) not in res)
     log(f"run done: {fetched} streets fetched, {changed} new/changed, never-fetched left: {left}")
     print(f"::notice::fetched {fetched} streets ({changed} new/changed); never-fetched left {left}; 429s {blocked}")
+    if os.environ.get("GITHUB_OUTPUT"):            # chain the next run only while it makes progress
+        with open(os.environ["GITHUB_OUTPUT"], "a") as f: f.write(f"more={'true' if left and fetched else 'false'}\n")
     if not fetched: return 2 if blocked else 0
 
     admin("PUT", "state/loe-groups.json.gz", gzip.compress(json.dumps(res, ensure_ascii=False).encode(), 9))
