@@ -1,3 +1,4 @@
+# svitlolviv.org crawler
 # Crawls Lvivoblenergo's address -> outage-group table for the svitlolviv.org map, a slice per run, and uploads
 # the rebuilt map to the Worker. The schedule itself (hourly outages, emergencies) is fetched by the Worker's cron.
 name: crawl
