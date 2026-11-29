@@ -1,0 +1,25 @@
+name = "svitlolviv"
+main = "src/worker.js"
+compatibility_date = "2026-11-01"
+workers_dev = true          # https://svitlolviv.gandrij549.workers.dev stays as a fallback address
+
+# (top-level keys must come before the first [table])
+routes = [
+  { pattern = "svitlolviv.org", custom_domain = true },
+  { pattern = "www.svitlolviv.org", custom_domain = true },
+]
+
+# the web page (public/) is served by the Worker too, so the data paths are handled first
+[assets]
+directory = "public"
+binding = "ASSETS"
+run_worker_first = true
+
+# schedule + emergency outages from Lvivoblenergo every 5 minutes
+[triggers]
+crons = ["*/5 * * * *"]
+
+# map.bin.gz, addr.txt, map.ver (uploaded by the laptop: ~/android/linux/lviv/upload_cf.sh), sched.txt (this Worker)
+[[kv_namespaces]]
+binding = "SVITLO"
+id = "fc1cc2ca9f7942f9856be68c3253ae0e"

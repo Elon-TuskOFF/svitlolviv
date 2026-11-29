@@ -1,0 +1,305 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Світло Львів — мапа: де є світло</title>
+<meta name="description" content="Неофіційна мапа Львова: кожен будинок у радіусі 6 км — є світло чи немає, за графіками Львівобленерго.">
+<meta name="theme-color" content="#000000">
+<style>
+  :root { --bg: #000; --map: #2e2e2e; --card: #161616; --txt: #e8e8e8; --dim: #9a9a9a; --acc: #3584e4; --warn: #ffa348; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--txt);
+    font: 15px/1.35 system-ui, -apple-system, "Segoe UI", Roboto, "Inter", sans-serif; overflow: hidden; }
+  #app { display: flex; flex-direction: column; height: 100dvh; }
+  header { display: flex; align-items: center; gap: 12px; padding: 10px 16px; }
+  header h1 { font-size: 19px; font-weight: 600; margin: 0; letter-spacing: .2px; }
+  header .info { color: var(--dim); font-size: 13px; margin-left: auto; text-align: right; }
+  #wrap { position: relative; flex: 1; min-height: 0; background: var(--map); touch-action: none; }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; }
+  canvas:active { cursor: grabbing; }
+  .zoom { position: absolute; right: 12px; bottom: 14px; display: flex; flex-direction: column; gap: 8px; }
+  .zoom button { width: 44px; height: 44px; border-radius: 12px; border: 0; background: rgba(22,22,22,.9);
+    color: var(--txt); font-size: 22px; cursor: pointer; }
+  .zoom button.small { font-size: 12px; height: 32px; color: var(--dim); }
+  #card { position: absolute; left: 12px; right: 12px; top: 12px; max-width: 520px; background: rgba(22,22,22,.96);
+    border-radius: 16px; padding: 14px 44px 14px 16px; display: none; }
+  #card .addr { font-size: 17px; font-weight: 600; }
+  #card .st { margin-top: 6px; font-size: 15px; }
+  #card .st.off { color: var(--warn); }
+  #card .sub { margin-top: 4px; color: var(--dim); font-size: 13px; }
+  #card .x { position: absolute; right: 8px; top: 8px; width: 32px; height: 32px; border: 0; background: none;
+    color: var(--dim); font-size: 22px; cursor: pointer; }
+  #loading { position: absolute; inset: 0; display: grid; place-items: center; color: var(--dim); }
+  .scale { position: absolute; left: 12px; bottom: 14px; background: rgba(0,0,0,.75); border-radius: 8px;
+    padding: 4px 8px 6px; font-size: 12px; }
+  .scale i { display: block; height: 3px; background: var(--txt); margin-top: 3px; }
+  footer { padding: 10px 16px 12px; }
+  .legend { display: flex; gap: 18px; font-size: 14px; flex-wrap: wrap; }
+  .legend span { display: inline-flex; align-items: center; gap: 7px; }
+  .sw { width: 18px; height: 18px; border-radius: 4px; border: 2px solid #6a6a6a; display: inline-block; }
+  .time { display: flex; align-items: center; gap: 12px; margin-top: 10px; }
+  .time label { font-size: 16px; min-width: 190px; }
+  .time label.future { color: var(--warn); }
+  .time input { flex: 1; accent-color: var(--acc); }
+  .time button { border: 0; border-radius: 10px; background: var(--acc); color: #fff; padding: 6px 14px; font-size: 14px;
+    cursor: pointer; visibility: hidden; }
+  .about { color: #707070; font-size: 12px; margin-top: 8px; }
+  .about a { color: #8a8a8a; }
+  @media (max-width: 560px) { header .info { display: none; } .time label { min-width: 0; font-size: 15px; } }
+</style>
+</head>
+<body>
+<div id="app">
+  <header><h1>Світло Львів</h1><div class="info" id="info"></div></header>
+  <div id="wrap">
+    <canvas id="c"></canvas>
+    <div id="loading">Завантажую мапу Львова…</div>
+    <div class="scale" id="scale" hidden><span></span><i></i></div>
+    <div class="zoom"><button id="zin" aria-label="Наблизити">+</button><button id="zout" aria-label="Віддалити">−</button>
+      <button id="zall" class="small">усе</button></div>
+    <div id="card"><button class="x" aria-label="Закрити">×</button><div class="addr"></div><div class="st"></div><div class="sub"></div></div>
+  </div>
+  <footer>
+    <div class="legend">
+      <span><i class="sw" style="background:#fff"></i><b id="pOn">є світло</b></span>
+      <span><i class="sw" style="background:#000"></i><b id="pOff">немає світла</b></span>
+      <span><i class="sw" style="background:#4a4a4a"></i>невідомо</span>
+    </div>
+    <div class="time"><label id="tl"></label><input type="range" id="slider" min="0" max="1440" step="15"><button id="now">Зараз</button></div>
+    <div class="about">Неофіційний сервіс. Графіки й черги — з сайту <a href="https://poweron.loe.lviv.ua" rel="noopener">Львівобленерго</a>,
+      будинки © <a href="https://www.openstreetmap.org/copyright" rel="noopener">учасники OpenStreetMap</a> (ODbL).
+      Адреси зіставлено автоматично — свою чергу перевіряйте на офіційному сайті.</div>
+  </footer>
+</div>
+<script>
+"use strict";
+const GROUPS = ["1.1","1.2","2.1","2.2","3.1","3.2","4.1","4.2","5.1","5.2","6.1","6.2"], NOTIN = 13;
+const $ = (id) => document.getElementById(id);
+const cv = $("c"), ctx = cv.getContext("2d"), wrap = $("wrap");
+let M = null;                     // map: {nb, b: {v0,nv,g,f,x0,y0,x1,y1,lab}, v, labels, radius, paths}
+let S = { days: [], info: "", acc: new Map() };
+let toff = -1;                    // -1 = now, else minutes since today 00:00 (Kyiv)
+let view = { cx: 0, cy: 0, s: 0 }, sel = -1, dpr = 1;
+
+// ---------- time in Kyiv ----------
+const fmt = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Kyiv", year: "numeric", month: "2-digit", day: "2-digit",
+  hour: "2-digit", minute: "2-digit", weekday: "short", hour12: false });
+function kyiv(ms) {
+  const p = Object.fromEntries(fmt.formatToParts(new Date(ms)).map((x) => [x.type, x.value]));
+  return { day: `${p.year}-${p.month}-${p.day}`, min: (+p.hour % 24) * 60 + +p.minute, wd: p.weekday };
+}
+const WD = { Mon: "пн", Tue: "вт", Wed: "ср", Thu: "чт", Fri: "пт", Sat: "сб", Sun: "нд" };
+const hm = (m) => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+function todayStart() { const n = Date.now(), k = kyiv(n); return n - k.min * 60000 - (n % 60000); }
+function tNow() { return toff < 0 ? Date.now() : todayStart() + toff * 60000; }
+
+// ---------- data ----------
+async function loadMap() {
+  const r = await fetch("/map.bin");
+  if (!r.ok) throw new Error("map " + r.status);
+  const buf = await r.arrayBuffer(), dv = new DataView(buf);
+  if (String.fromCharCode(...new Uint8Array(buf, 0, 4)) !== "LVM2") throw new Error("bad map");
+  const nb = dv.getUint32(20, true), nv = dv.getUint32(24, true), nl = dv.getUint32(28, true), radius = dv.getUint32(32, true);
+  const v = new Int16Array(buf, 36 + nb * 20, nv * 2), labels = new Uint8Array(buf, 36 + nb * 20 + nv * 4, nl);
+  const b = new Array(nb), dec = new TextDecoder();
+  const labCache = new Map();
+  for (let i = 0; i < nb; i++) {
+    const o = 36 + i * 20, lo = dv.getUint32(o + 16, true);
+    let lab = labCache.get(lo);
+    if (lab === undefined) { let e = lo; while (e < nl && labels[e]) e++; lab = dec.decode(labels.subarray(lo, e)); labCache.set(lo, lab); }
+    const p = new Path2D(), v0 = dv.getUint32(o, true), n = dv.getUint16(o + 4, true);
+    for (let k = 0; k < n; k++) { const x = v[2 * (v0 + k)], y = -v[2 * (v0 + k) + 1]; k ? p.lineTo(x, y) : p.moveTo(x, y); }
+    p.closePath();
+    b[i] = { v0, n, g: dv.getUint8(o + 6), f: dv.getUint8(o + 7), x0: dv.getInt16(o + 8, true), y0: dv.getInt16(o + 10, true),
+             x1: dv.getInt16(o + 12, true), y1: dv.getInt16(o + 14, true), lab, p };
+  }
+  M = { nb, b, v, radius };
+}
+async function loadSched() {
+  const t = await (await fetch("/sched.txt", { cache: "no-cache" })).text();
+  const days = [], acc = new Map(); let info = "", d = null;
+  for (const l of t.split("\n")) {
+    const w = l.split(" ");
+    if (w[0] === "day") { d = { day: w[1], g: {} }; days.push(d); }
+    else if (w[0] === "info") info = l.slice(5);
+    else if (w[0] === "g" && d) d.g[w[1]] = w.slice(2).filter(Boolean).map((x) => x.split("-").map(Number));
+    else if (w[0] === "acc") { const u = +w[1]; for (const i of w.slice(2)) if (i) acc.set(+i, Math.max(u, acc.get(+i) || 0)); }
+  }
+  S = { days, info, acc };
+  $("info").textContent = info ? `Львівобленерго, станом на ${info}` : "";
+  setupSlider();
+}
+
+// status: 1 power, 0 none, -1 unknown; why 1 schedule, 2 emergency
+function groupStatus(t) {
+  const k = kyiv(t), d = S.days.find((x) => x.day === k.day), st = new Int8Array(14);
+  st[0] = -1; st[NOTIN] = 1;
+  GROUPS.forEach((g, i) => { st[i + 1] = !d ? -1 : (d.g[g] || []).some(([a, b]) => k.min >= a && k.min < b) ? 0 : 1; });
+  return { st, k, d };
+}
+function status(i, t, gs) {
+  const u = S.acc.get(i);
+  if (u && t < u * 1000 && t >= Date.now() - 60000) return [0, 2];
+  const s = gs.st[M.b[i].g <= NOTIN ? M.b[i].g : 0];
+  return [s, s === 0 ? 1 : 0];
+}
+
+// ---------- drawing ----------
+let paths = null, pathT = -1;
+function buildPaths(t) {
+  const gs = groupStatus(t), P = [new Path2D(), new Path2D(), new Path2D()], cnt = [0, 0, 0];
+  for (let i = 0; i < M.nb; i++) { const [s] = status(i, t, gs), k = s === 1 ? 0 : s === 0 ? 1 : 2; P[k].addPath(M.b[i].p); cnt[k]++; }
+  paths = P; pathT = Math.floor(t / 60000);
+  const known = cnt[0] + cnt[1];
+  $("pOn").textContent = `є світло ${known ? Math.round(cnt[0] * 100 / known) : 0}%`;
+  $("pOff").textContent = `немає ${known ? Math.round(cnt[1] * 100 / known) : 0}%`;
+}
+function draw() {
+  if (!M) return;
+  const t = tNow();
+  if (!paths || Math.floor(t / 60000) !== pathT) buildPaths(t);
+  const W = cv.width, H = cv.height, s = view.s * dpr;
+  ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.fillStyle = "#2e2e2e"; ctx.fillRect(0, 0, W, H);
+  ctx.setTransform(s, 0, 0, s, W / 2 - view.cx * s, H / 2 + view.cy * s);
+  if (M.radius) { ctx.beginPath(); ctx.arc(0, 0, M.radius * 2, 0, 7); ctx.lineWidth = 1.2 / s; ctx.strokeStyle = "#5a5a5a"; ctx.stroke(); }
+  ctx.fillStyle = "#4a4a4a"; ctx.fill(paths[2]);
+  ctx.fillStyle = "#ffffff"; ctx.fill(paths[0]);
+  ctx.fillStyle = "#000000"; ctx.fill(paths[1]);
+  if (view.s > 0.35) {                    // outlines once houses are big enough
+    ctx.lineWidth = 1 / s;
+    ctx.strokeStyle = "#9c9c9c"; ctx.stroke(paths[0]);
+    ctx.strokeStyle = "#6a6a6a"; ctx.stroke(paths[1]); ctx.stroke(paths[2]);
+  }
+  if (sel >= 0) { ctx.lineWidth = 3 / s; ctx.strokeStyle = "#ffa348"; ctx.stroke(M.b[sel].p); }
+  // scale bar
+  const mpp = 0.5 / view.s, nice = [10, 20, 50, 100, 200, 500, 1000, 2000, 5000];
+  let L = 10; for (const n of nice) if (n / mpp <= 140) L = n;
+  $("scale").firstChild.textContent = L >= 1000 ? `${L / 1000} км` : `${L} м`;
+  $("scale").lastChild.style.width = `${L / mpp}px`;
+}
+let raf = 0;
+const redraw = () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; draw(); }); };
+
+function resize() {
+  dpr = window.devicePixelRatio || 1;
+  cv.width = Math.round(wrap.clientWidth * dpr); cv.height = Math.round(wrap.clientHeight * dpr);
+  redraw();
+}
+function fitAll() {
+  const r = (M?.radius || 6000) * 2;     // map units are 0.5 m
+  view = { cx: 0, cy: 0, s: Math.min(wrap.clientWidth, wrap.clientHeight) / (2.05 * r) };
+}
+
+// ---------- info card ----------
+function showCard() {
+  const c = $("card");
+  if (sel < 0) { c.style.display = "none"; return; }
+  const b = M.b[sel], t = tNow(), gs = groupStatus(t), [s, why] = status(sel, t, gs);
+  const gname = b.g >= 1 && b.g <= 12 ? GROUPS[b.g - 1] : "";
+  let st = "", sub = "";
+  if (why === 2) st = `Аварійне відключення, орієнтовно до ${hm(kyiv(S.acc.get(sel) * 1000).min)}`;
+  else if (b.g === NOTIN) st = "Світло є — будинок не входить у графік відключень";
+  else if (!gname) st = b.f & 8 ? "Львівобленерго не має цього номера будинку" : b.f & 2 ? "Для цієї вулиці ще немає даних" :
+                       b.lab ? "Адресу не вдалося зіставити" : "Невідомо — немає адреси";
+  else if (s < 0) st = `Черга ${gname} — графіка на цей день ще немає`;
+  else {
+    const iv = gs.d?.g[gname] || [], m = gs.k.min;
+    if (s === 0) { const cur = iv.find(([a, e]) => m >= a && m < e); st = `Черга ${gname} — немає світла до ${hm(cur[1])}`; }
+    else { const nx = iv.filter(([a]) => a > m).sort((x, y) => x[0] - y[0])[0];
+      st = nx ? `Черга ${gname} — світло є, наступне відключення ${hm(nx[0])}–${hm(nx[1])}` : `Черга ${gname} — світло є, відключень більше немає`; }
+    sub = iv.length ? "Відключення: " + iv.map(([a, e]) => `${hm(a)}–${hm(e)}`).join(", ") : "Цього дня відключень не заплановано";
+  }
+  c.querySelector(".addr").textContent = b.lab || "(без адреси в OpenStreetMap)";
+  c.querySelector(".st").textContent = st; c.querySelector(".st").className = "st" + (s === 0 ? " off" : "");
+  c.querySelector(".sub").textContent = sub;
+  c.style.display = "block";
+}
+function pick(px, py) {
+  const s = view.s, mx = view.cx + (px - wrap.clientWidth / 2) / s, my = view.cy - (py - wrap.clientHeight / 2) / s;
+  const tol = 14 / s; let best = -1, area = Infinity, near = -1, nd = tol * tol;
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  for (let i = 0; i < M.nb; i++) {
+    const b = M.b[i];
+    if (mx < b.x0 - tol || mx > b.x1 + tol || my < b.y0 - tol || my > b.y1 + tol) continue;
+    if (ctx.isPointInPath(b.p, mx, -my)) { const a = (b.x1 - b.x0 + 1) * (b.y1 - b.y0 + 1); if (a < area) { area = a; best = i; } continue; }
+    const dx = Math.max(b.x0 - mx, 0, mx - b.x1), dy = Math.max(b.y0 - my, 0, my - b.y1);
+    if (dx * dx + dy * dy < nd) { nd = dx * dx + dy * dy; near = i; }
+  }
+  sel = best >= 0 ? best : near; showCard(); redraw();
+}
+
+// ---------- gestures: drag, pinch, wheel, double click ----------
+const ptrs = new Map(); let moved = false, last = null, pinch = null, lastTap = 0;
+function zoomAt(f, px, py) {
+  const ns = Math.min(8, Math.max(0.02, view.s * f)), w2 = wrap.clientWidth / 2, h2 = wrap.clientHeight / 2;
+  const mx = view.cx + (px - w2) / view.s, my = view.cy - (py - h2) / view.s;
+  view.s = ns; view.cx = mx - (px - w2) / ns; view.cy = my + (py - h2) / ns; redraw();
+}
+const pos = (e) => { const r = cv.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+cv.addEventListener("pointerdown", (e) => {
+  cv.setPointerCapture(e.pointerId); ptrs.set(e.pointerId, pos(e));
+  if (ptrs.size === 1) { moved = false; last = pos(e); pinch = null; }
+  if (ptrs.size === 2) { const [a, b] = [...ptrs.values()]; pinch = { d: Math.hypot(a[0] - b[0], a[1] - b[1]), s: view.s }; moved = true; }
+});
+cv.addEventListener("pointermove", (e) => {
+  if (!ptrs.has(e.pointerId)) return;
+  ptrs.set(e.pointerId, pos(e));
+  if (ptrs.size >= 2 && pinch) {
+    const [a, b] = [...ptrs.values()], mid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+    if (last) { view.cx -= (mid[0] - last[0]) / view.s; view.cy += (mid[1] - last[1]) / view.s; }
+    zoomAt(pinch.s * Math.hypot(a[0] - b[0], a[1] - b[1]) / pinch.d / view.s, mid[0], mid[1]); last = mid;
+  } else if (ptrs.size === 1) {
+    const p = pos(e);
+    if (!moved && Math.hypot(p[0] - last[0], p[1] - last[1]) < 6) return;
+    moved = true; view.cx -= (p[0] - last[0]) / view.s; view.cy += (p[1] - last[1]) / view.s; last = p; redraw();
+  }
+});
+const up = (e) => {
+  if (!ptrs.has(e.pointerId)) return;
+  const p = pos(e); ptrs.delete(e.pointerId);
+  if (ptrs.size === 1) { last = [...ptrs.values()][0]; pinch = null; return; }
+  if (ptrs.size === 0 && !moved && M) {
+    const now = performance.now();
+    if (now - lastTap < 300) { zoomAt(2.2, p[0], p[1]); lastTap = 0; } else { pick(p[0], p[1]); lastTap = now; }
+  }
+};
+cv.addEventListener("pointerup", up); cv.addEventListener("pointercancel", up);
+cv.addEventListener("wheel", (e) => { e.preventDefault(); const p = pos(e); zoomAt(Math.exp(-e.deltaY * 0.0015), p[0], p[1]); }, { passive: false });
+$("zin").onclick = () => zoomAt(2, wrap.clientWidth / 2, wrap.clientHeight / 2);
+$("zout").onclick = () => zoomAt(0.5, wrap.clientWidth / 2, wrap.clientHeight / 2);
+$("zall").onclick = () => { fitAll(); redraw(); };
+$("card").querySelector(".x").onclick = () => { sel = -1; showCard(); redraw(); };
+
+// ---------- time slider ----------
+function span() {
+  const t0 = todayStart(); let end = 1440;
+  for (const d of S.days) { const m = Math.round((Date.parse(d.day + "T00:00:00+02:00") - t0) / 60000) + 1440; if (m > end && m <= 3 * 1440) end = m; }
+  return end;
+}
+function setupSlider() { $("slider").max = span() - 1; updTime(); }
+function updTime() {
+  const t = tNow(), k = kyiv(t), cur = Math.round((t - todayStart()) / 60000);
+  $("slider").value = cur;
+  $("tl").textContent = (toff < 0 ? "Зараз, " : "") + `${WD[k.wd] || k.wd} ${hm(k.min)}` + (toff >= 0 && cur >= 1440 ? " (завтра)" : "");
+  $("tl").className = toff < 0 ? "" : "future";
+  $("now").style.visibility = toff < 0 ? "hidden" : "visible";
+  if (sel >= 0) showCard();
+  redraw();
+}
+$("slider").oninput = (e) => { toff = +e.target.value; updTime(); };
+$("now").onclick = () => { toff = -1; updTime(); };
+
+// ---------- start ----------
+window.addEventListener("resize", resize);
+(async () => {
+  try {
+    await Promise.all([loadMap(), loadSched()]);
+    $("loading").remove(); $("scale").hidden = false; fitAll(); view.s *= 2.6; resize(); updTime();
+  } catch (e) { $("loading").textContent = "Не вдалося завантажити дані: " + e.message; }
+  setInterval(() => { if (toff < 0) updTime(); }, 30000);
+  setInterval(() => loadSched().catch(() => {}), 5 * 60000);
+})();
+</script>
+</body>
+</html>
