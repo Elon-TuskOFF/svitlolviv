@@ -83,6 +83,30 @@ async function refresh(env) {
   return { changed: text !== old, days: days.map((d) => d.day), info: days[days.length - 1].info, emergency_lines: acc.length };
 }
 
+// ---- uploads from the crawler (GitHub Actions: .github/workflows/crawl.yml) ----
+// PUT/GET /admin/kv/<key> with "Authorization: Bearer <ADMIN_TOKEN>" (a Worker secret); only these keys.
+const ADMIN_KEYS = new Set(["map.bin.gz", "addr.txt", "map.ver", "state/loe-groups.json.gz"]);
+async function admin(request, env, key) {
+  const auth = request.headers.get("Authorization") || "";
+  const want = `Bearer ${env.ADMIN_TOKEN || ""}`;
+  const a = new TextEncoder().encode(auth), b = new TextEncoder().encode(want);
+  let diff = a.length ^ b.length;                                   // constant-time compare
+  for (let i = 0; i < b.length; i++) diff |= (a[i] ?? 0) ^ b[i];
+  if (!env.ADMIN_TOKEN || diff) return new Response("forbidden\n", { status: 403 });
+  if (!ADMIN_KEYS.has(key)) return new Response("unknown key\n", { status: 404 });
+  if (request.method === "PUT") {
+    const body = await request.arrayBuffer();
+    if (!body.byteLength) return new Response("empty\n", { status: 400 });
+    await env.SVITLO.put(key, body);
+    return new Response(`stored ${key} (${body.byteLength} bytes)\n`);
+  }
+  if (request.method === "GET") {
+    const v = await env.SVITLO.get(key, { type: "arrayBuffer" });
+    return v ? new Response(v, { headers: { "Content-Type": "application/octet-stream" } }) : new Response("none\n", { status: 404 });
+  }
+  return new Response("method\n", { status: 405 });
+}
+
 const TXT = "text/plain; charset=utf-8";
 const cors = { "Access-Control-Allow-Origin": "*" };
 
@@ -113,6 +137,7 @@ export default {
         return new Response(gz, { headers: { ...h, "Content-Encoding": "gzip" }, encodeBody: "manual" });
       return new Response(new Response(gz).body.pipeThrough(new DecompressionStream("gzip")), { headers: h });
     }
+    if (p.startsWith("/admin/kv/")) return admin(request, env, decodeURIComponent(p.slice(10)));
     if (p === "/status") {
       const [ver, sched] = await Promise.all([env.SVITLO.get("map.ver"), env.SVITLO.get("sched.txt")]);
       const s = { map_version: ver && Number(ver), schedule: (sched || "").split("\n").filter((l) => /^(info|day) /.test(l)),

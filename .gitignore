@@ -1,2 +1,6 @@
 node_modules/
 .wrangler/
+.claude/
+crawler/data/
+crawler/out/
+__pycache__/

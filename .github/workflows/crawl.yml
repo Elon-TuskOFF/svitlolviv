@@ -1,0 +1,36 @@
+# Crawls Lvivoblenergo's address -> outage-group table for the svitlolviv.org map, a slice per run, and uploads
+# the rebuilt map to the Worker. The schedule itself (hourly outages, emergencies) is fetched by the Worker's cron.
+name: crawl
+on:
+  schedule:
+    - cron: "17 0,6,12,18 * * *"     # first pass: 45 min each; afterwards only the 00 UTC run refreshes (20 min)
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: "crawl budget (minutes)"
+        default: "45"
+concurrency:
+  group: crawl
+  cancel-in-progress: false
+jobs:
+  crawl:
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+      - id: week
+        run: echo "w=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+      - id: osm
+        uses: actions/cache@v4
+        with:
+          path: crawler/data/osm-*.json
+          key: osm-${{ steps.week.outputs.w }}
+          restore-keys: osm-
+      - name: Building outlines from OpenStreetMap (once a week)
+        if: steps.osm.outputs.cache-hit != 'true'
+        run: python3 -I crawler/fetch_osm.py --force
+      - name: Crawl + rebuild + upload
+        env:
+          SVITLO_TOKEN: ${{ secrets.SVITLO_TOKEN }}
+          SVITLO_URL: https://svitlolviv.gandrij549.workers.dev
+        run: python3 -I crawler/crawl_ci.py --minutes "${{ github.event.inputs.minutes || '45' }}"

@@ -7,9 +7,11 @@ black = no electricity, grey = unknown — from Lvivoblenergo's public hourly-ou
   the page; a cron every 5 min fetches today's/tomorrow's schedule + Lviv emergency outages from Lvivoblenergo
   (2–3 small requests) and writes `sched.txt` to KV only when it changed (free tier: 1000 writes/day).
 - `public/index.html` — the web map (canvas; drag/pinch/wheel, tap a house, time slider in Kyiv time).
-- The map itself (building outlines from OpenStreetMap + outage group per address) is built on the laptop by
-  `~/android/linux/lviv/server.py` (slow, polite crawl of Lvivoblenergo's address table) and uploaded to KV with
-  `~/android/linux/lviv/upload_cf.sh` (the server does it by itself at most every 30 min).
+- `crawler/` + `.github/workflows/crawl.yml` — the map (OpenStreetMap outlines + outage group per address) is built
+  by GitHub Actions: 4 runs a day crawl Lvivoblenergo's address table politely (one street every ~7 s, back off on
+  429) until every street on the map was fetched once, then one 20-minute run a day re-checks streets older than a
+  week. State lives in KV (`state/loe-groups.json.gz`); uploads go through `PUT /admin/kv/<key>` with the Worker
+  secret `ADMIN_TOKEN` (GitHub secret `SVITLO_TOKEN`; local copy `~/.config/svitlolviv/admin_token`).
 - The e15 phone reads the same files (`/data/etc/lviv_map_url`).
 
 Deploy: `npx wrangler deploy`. Fallback address: https://svitlolviv.gandrij549.workers.dev
