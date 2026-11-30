@@ -36,6 +36,14 @@ def admin(method, key, data=None):
         if method == "GET" and e.code == 404: return None
         raise
 
+def save_state(res):
+    """merge with what is stored now (newest street wins: another run may have saved meanwhile), then store"""
+    raw = admin("GET", "state/loe-groups.json.gz")
+    cur = json.loads(gzip.decompress(raw)) if raw else {}
+    for sid, v in cur.items():
+        if sid not in res or v.get("t", 0) > res[sid].get("t", 0): res[sid] = v
+    admin("PUT", "state/loe-groups.json.gz", gzip.compress(json.dumps(res, ensure_ascii=False).encode(), 9))
+
 def get_json(url):
     with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=90) as r:
         return json.loads(r.read())
@@ -99,7 +107,8 @@ def main():
         if res.get(str(s["id"]), {}).get("b") != b: changed += 1
         res[str(s["id"])] = {"name": s["name"], "b": b, "t": int(time.time())}
         queue.pop(0); fetched += 1
-        if fetched % 25 == 0: log(f"{fetched} fetched ({changed} new/changed), {len(queue)} left")
+        if fetched % 25 == 0:                      # progress is safe even if the run is cut off
+            save_state(res); log(f"{fetched} fetched ({changed} new/changed), {len(queue)} left, state saved")
         pause = max(5.0, pause * 0.98)
         time.sleep(pause)
     left = sum(1 for s in order if str(s["id"]) not in res)
@@ -109,7 +118,7 @@ def main():
         with open(os.environ["GITHUB_OUTPUT"], "a") as f: f.write(f"more={'true' if left and fetched else 'false'}\n")
     if not fetched: return 2 if blocked else 0
 
-    admin("PUT", "state/loe-groups.json.gz", gzip.compress(json.dumps(res, ensure_ascii=False).encode(), 9))
+    save_state(res)
     if not changed: log("nothing changed, map stays"); return 0
     json.dump(res, open(os.path.join(D, "loe-groups.json"), "w"), ensure_ascii=False)
     build_map.main()
