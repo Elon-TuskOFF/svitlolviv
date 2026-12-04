@@ -1,16 +1,21 @@
-// svitlolviv.org - unofficial map of which Lviv houses have electricity.
+// svitlolviv.org - unofficial map of which houses in Lviv and other towns of Lviv oblast have electricity.
 // Data: building outlines (c) OpenStreetMap contributors (ODbL), outage groups and schedules from Lvivoblenergo's
-// public site (poweron.loe.lviv.ua). The laptop crawler (~/android/linux/lviv) uploads the map to KV; this Worker
-// fetches the schedule + emergency outages every 5 minutes and serves everything to the e15 phone and the web page.
+// public site (poweron.loe.lviv.ua). The GitHub crawler (crawler/, .github/workflows/crawl.yml) uploads the maps
+// to KV; this Worker fetches the schedule + emergency outages every 5 minutes and serves everything to the web
+// page and the e15 phone.
 //
-//   GET /map.bin   buildings (LVM2 format, see build_map.py), gzip   GET /addr.txt  address -> building index
-//   GET /map.ver   map version                                        GET /sched.txt schedule + emergencies
-//   GET /status    JSON health                                        everything else: the web page (public/)
+//   GET /cities.json         the cities on the map (id, name, map version, centre, building counts)
+//   GET /m/<city>.bin        a city's buildings (LVM2 format, see build_map.py), gzip
+//   GET /m/<city>.ver        its version          GET /m/<city>.addr.txt  address -> building index
+//   GET /map.bin /map.ver /addr.txt   Lviv's map under its original names (the e15 phone reads these)
+//   GET /sched.txt           schedule for the whole oblast + emergency outages ("acc" Lviv, "acc@<city>" others)
+//   GET /status              JSON health                 everything else: the web page (public/)
 
 const LOE = "https://api.loe.lviv.ua/api";
 const PWR = "https://power-api.loe.lviv.ua/api";
-const HDR = { "User-Agent": "svitlolviv.org (unofficial power map; 2 requests per 5 min)", Accept: "application/ld+json" };
+const HDR = { "User-Agent": "svitlolviv.org (unofficial power map; 3 requests per 5 min)", Accept: "application/ld+json" };
 const GROUPS = ["1.1", "1.2", "2.1", "2.2", "3.1", "3.2", "4.1", "4.2", "5.1", "5.2", "6.1", "6.2"];
+const CITY_ID = /^[a-z0-9-]{1,40}$/;
 
 async function getJSON(url) {
   const r = await fetch(url, { headers: HDR });
@@ -19,6 +24,16 @@ async function getJSON(url) {
 }
 const members = (d) => (Array.isArray(d) ? d : d["hydra:member"] || []);
 const mins = (s) => { const [h, m] = s.split(":").map(Number); return h * 60 + m; };
+
+// KV keys of a city's map files: Lviv keeps the original names
+function mapKey(id, kind) {
+  if (id === "lviv") return { bin: "map.bin.gz", addr: "addr.txt", ver: "map.ver" }[kind];
+  return { bin: `m/${id}.bin.gz`, addr: `m/${id}.addr.txt`, ver: `m/${id}.ver` }[kind];
+}
+async function cityList(env) {
+  try { const t = await env.SVITLO.get("cities.json", { cacheTtl: 300 }); if (t) return JSON.parse(t); } catch (e) { /* fall back */ }
+  return [{ id: "lviv", name: "Львів", loe_city: 693 }];
+}
 
 // Lvivoblenergo's menu items -> [{day: "YYYY-MM-DD", info, groups: {"1.1": [[a, b], ...]}}]
 function parseSchedule(items) {
@@ -41,6 +56,80 @@ function parseSchedule(items) {
   return [...days.values()].sort((a, b) => a.day.localeCompare(b.day));
 }
 
+// Kyiv (DTEK Kyiv Electric Networks) through YASNO's public API: groups 1.1 .. 60.2, slots in minutes of the day
+const YASNO_CITIES = [{ id: "kyiv", region: 25, dso: 902 }];
+const kyivTime = new Intl.DateTimeFormat("uk-UA", { timeZone: "Europe/Kyiv", hour: "2-digit", minute: "2-digit",
+  day: "2-digit", month: "2-digit", year: "numeric", hour12: false });
+async function yasnoLines() {
+  const out = [];
+  for (const c of YASNO_CITIES) {
+    const d = await getJSON(`https://app.yasno.ua/api/blackout-service/public/shutdowns/regions/${c.region}/dsos/${c.dso}/planned-outages`);
+    const days = new Map();               // "YYYY-MM-DD" -> ["g 19.1 300-570 ...", ...]
+    let updated = 0;
+    for (const [g, v] of Object.entries(d)) {
+      if (!/^\d+\.\d$/.test(g)) continue;
+      updated = Math.max(updated, Date.parse(v.updatedOn) || 0);
+      for (const which of ["today", "tomorrow"]) {
+        const day = v[which];
+        if (!day || day.status !== "ScheduleApplies" || !day.date) continue;
+        const key = day.date.slice(0, 10);
+        const iv = (day.slots || []).filter((s) => s.type === "Definite").map((s) => ` ${s.start}-${s.end}`).join("");
+        if (!days.has(key)) days.set(key, []);
+        days.get(key).push(`g ${g}${iv}`);
+      }
+    }
+    if (updated) {
+      const p = Object.fromEntries(kyivTime.formatToParts(new Date(updated)).map((x) => [x.type, x.value]));
+      out.push(`@${c.id} info ${p.hour}:${p.minute} ${p.day}.${p.month}.${p.year}`);
+    }
+    for (const [day, lines] of [...days].sort()) { out.push(`@${c.id} day ${day}`); for (const l of lines) out.push(`@${c.id} ${l}`); }
+  }
+  return out;
+}
+
+// emergency outages in every Lvivoblenergo city on the map -> sched.txt lines ("acc <until> <idx...>" for Lviv,
+// "acc@<id> ..." the other towns)
+async function accidents(env) {
+  const cities = (await cityList(env)).filter((c) => c.loe_city);
+  const byLoe = new Map(cities.map((c) => [String(c.loe_city), c.id]));
+  const q = cities.map((c) => `city.id[]=${c.loe_city}`).join("&");
+  const list = [];
+  for (let page = 1; page <= 10; page++) {
+    const d = await getJSON(`${PWR}/pw_accidents?page=${page}&${q}`);
+    list.push(...members(d));
+    if (Array.isArray(d) || !d["hydra:view"]?.["hydra:next"]) break;
+  }
+  const indexes = new Map();               // city id -> Map("sid|house" -> "idx idx")
+  async function index(id) {
+    if (!indexes.has(id)) {
+      const m = new Map();
+      for (const l of ((await env.SVITLO.get(mapKey(id, "addr"))) || "").split("\n")) {
+        const t = l.indexOf("\t");
+        if (t > 0) m.set(l.slice(0, t), l.slice(t + 1));
+      }
+      indexes.set(id, m);
+    }
+    return indexes.get(id);
+  }
+  const out = new Map();                   // "<prefix> <until>" -> " idx idx ..."
+  for (const a of list) {
+    const loeCity = String(a.city?.id ?? (a.city?.["@id"] || "").split("/").pop());
+    const id = byLoe.get(loeCity);
+    if (!id) continue;
+    const until = Math.floor((Date.parse(a.datePlanIn) || Date.now() + 4 * 3600e3) / 1000);
+    if (until * 1000 <= Date.now()) continue;
+    const sid = String(a.street?.id ?? (a.street?.["@id"] || "").split("/").pop());
+    const ix = await index(id);
+    for (const num of (a.buildingNames || "").split(",").map((s) => s.trim()).filter(Boolean)) {
+      const idx = ix.get(`${sid}|${num}`);
+      if (!idx) continue;
+      const k = `${id === "lviv" ? "acc" : "acc@" + id} ${until}`;
+      out.set(k, (out.get(k) || "") + " " + idx);
+    }
+  }
+  return [...out].map(([k, v]) => k + v);
+}
+
 async function refresh(env) {
   let items = [];
   try { items = [await getJSON(`${LOE}/menu_items/238`), await getJSON(`${LOE}/menu_items/256`)]; } catch (e) { /* fall back */ }
@@ -49,28 +138,10 @@ async function refresh(env) {
   if (!days.length) throw new Error("no schedule in Lvivoblenergo's answer");
 
   const old = (await env.SVITLO.get("sched.txt")) || "";
-  let acc = old.split("\n").filter((l) => l.startsWith("acc "));          // keep the last ones if this fails
-  try {
-    const list = members(await getJSON(`${PWR}/pw_accidents?page=1&otg.id=28&city.id=693`));
-    acc = [];
-    if (list.length) {
-      const index = new Map();
-      for (const l of ((await env.SVITLO.get("addr.txt")) || "").split("\n")) {
-        const t = l.indexOf("\t");
-        if (t > 0) index.set(l.slice(0, t), l.slice(t + 1));
-      }
-      const byUntil = new Map();
-      for (const a of list) {
-        const until = Math.floor((Date.parse(a.datePlanIn) || Date.now() + 4 * 3600e3) / 1000);
-        const sid = String(a.street?.id ?? (a.street?.["@id"] || "").split("/").pop());
-        for (const num of (a.buildingNames || "").split(",").map((s) => s.trim()).filter(Boolean)) {
-          const idx = index.get(`${sid}|${num}`);
-          if (idx) byUntil.set(until, (byUntil.get(until) || "") + " " + idx);
-        }
-      }
-      for (const [u, idx] of byUntil) if (u * 1000 > Date.now()) acc.push(`acc ${u}${idx}`);
-    }
-  } catch (e) { /* emergency list unavailable: keep the previous lines */ }
+  let acc = old.split("\n").filter((l) => /^acc[ @]/.test(l));   // keep the last ones if the request fails
+  try { acc = await accidents(env); } catch (e) { /* emergency list unavailable */ }
+  let other = old.split("\n").filter((l) => l.startsWith("@"));    // other regions' schedules (Kyiv)
+  try { other = await yasnoLines(); } catch (e) { /* YASNO unavailable: keep the previous lines */ }
 
   const ver = ((await env.SVITLO.get("map.ver")) || "0").trim();
   const lines = [`map ${ver}`, `info ${days[days.length - 1].info}`];
@@ -78,14 +149,14 @@ async function refresh(env) {
     lines.push(`day ${d.day}`);
     for (const g of GROUPS) lines.push(`g ${g}` + (d.groups[g] || []).map(([a, b]) => ` ${a}-${b}`).join(""));
   }
-  const text = [...lines, ...acc].join("\n") + "\n";
+  const text = [...lines, ...acc, ...other].join("\n") + "\n";
   if (text !== old) await env.SVITLO.put("sched.txt", text);   // KV writes only on change (free tier: 1000/day)
   return { changed: text !== old, days: days.map((d) => d.day), info: days[days.length - 1].info, emergency_lines: acc.length };
 }
 
-// ---- uploads from the crawler (GitHub Actions: .github/workflows/crawl.yml) ----
+// ---- uploads from the crawler (GitHub Actions) ----
 // PUT/GET /admin/kv/<key> with "Authorization: Bearer <ADMIN_TOKEN>" (a Worker secret); only these keys.
-const ADMIN_KEYS = new Set(["map.bin.gz", "addr.txt", "map.ver", "state/loe-groups.json.gz"]);
+const ADMIN_KEY = /^(map\.bin\.gz|addr\.txt|map\.ver|cities\.json|state\/[a-z0-9-]{1,40}\.json\.gz|m\/[a-z0-9-]{1,40}\.(bin\.gz|addr\.txt|ver))$/;
 async function admin(request, env, key) {
   const auth = request.headers.get("Authorization") || "";
   const want = `Bearer ${env.ADMIN_TOKEN || ""}`;
@@ -93,7 +164,7 @@ async function admin(request, env, key) {
   let diff = a.length ^ b.length;                                   // constant-time compare
   for (let i = 0; i < b.length; i++) diff |= (a[i] ?? 0) ^ b[i];
   if (!env.ADMIN_TOKEN || diff) return new Response("forbidden\n", { status: 403 });
-  if (!ADMIN_KEYS.has(key)) return new Response("unknown key\n", { status: 404 });
+  if (!ADMIN_KEY.test(key)) return new Response("unknown key\n", { status: 404 });
   if (request.method === "PUT") {
     const body = await request.arrayBuffer();
     if (!body.byteLength) return new Response("empty\n", { status: 400 });
@@ -109,6 +180,21 @@ async function admin(request, env, key) {
 
 const TXT = "text/plain; charset=utf-8";
 const cors = { "Access-Control-Allow-Origin": "*" };
+const notYet = () => new Response("not uploaded yet\n", { status: 503, headers: { "Content-Type": TXT } });
+
+async function serveText(env, key) {
+  const t = await env.SVITLO.get(key, { cacheTtl: 300 });
+  if (t === null) return notYet();
+  return new Response(t, { headers: { "Content-Type": TXT, "Cache-Control": "public, max-age=300", ...cors } });
+}
+async function serveGz(request, env, key) {
+  const gz = await env.SVITLO.get(key, { type: "arrayBuffer", cacheTtl: 300 });
+  if (!gz) return notYet();
+  const h = { "Content-Type": "application/octet-stream", "Cache-Control": "public, max-age=300", ...cors };
+  if ((request.headers.get("Accept-Encoding") || "").includes("gzip"))
+    return new Response(gz, { headers: { ...h, "Content-Encoding": "gzip" }, encodeBody: "manual" });
+  return new Response(new Response(gz).body.pipeThrough(new DecompressionStream("gzip")), { headers: h });
+}
 
 export default {
   async scheduled(event, env, ctx) {
@@ -124,24 +210,24 @@ export default {
       if (!t) { await refresh(env); t = await env.SVITLO.get("sched.txt"); }
       return new Response(t, { headers: { "Content-Type": TXT, "Cache-Control": "public, max-age=60", ...cors } });
     }
-    if (p === "/map.ver" || p === "/addr.txt") {
-      const t = await env.SVITLO.get(p.slice(1), { cacheTtl: 300 });
-      if (t === null) return new Response("not uploaded yet\n", { status: 503, headers: { "Content-Type": TXT } });
-      return new Response(t, { headers: { "Content-Type": TXT, "Cache-Control": "public, max-age=300", ...cors } });
+    if (p === "/cities.json") {
+      return new Response(JSON.stringify(await cityList(env)), {
+        headers: { "Content-Type": "application/json", "Cache-Control": "public, max-age=300", ...cors } });
     }
-    if (p === "/map.bin") {
-      const gz = await env.SVITLO.get("map.bin.gz", { type: "arrayBuffer", cacheTtl: 300 });
-      if (!gz) return new Response("not uploaded yet\n", { status: 503, headers: { "Content-Type": TXT } });
-      const h = { "Content-Type": "application/octet-stream", "Cache-Control": "public, max-age=300", ...cors };
-      if ((request.headers.get("Accept-Encoding") || "").includes("gzip"))
-        return new Response(gz, { headers: { ...h, "Content-Encoding": "gzip" }, encodeBody: "manual" });
-      return new Response(new Response(gz).body.pipeThrough(new DecompressionStream("gzip")), { headers: h });
+    if (p === "/map.bin") return serveGz(request, env, mapKey("lviv", "bin"));
+    if (p === "/map.ver") return serveText(env, mapKey("lviv", "ver"));
+    if (p === "/addr.txt") return serveText(env, mapKey("lviv", "addr"));
+    const m = p.match(/^\/m\/([a-z0-9-]{1,40})\.(bin|ver|addr\.txt)$/);
+    if (m && CITY_ID.test(m[1])) {
+      if (m[2] === "bin") return serveGz(request, env, mapKey(m[1], "bin"));
+      return serveText(env, mapKey(m[1], m[2] === "ver" ? "ver" : "addr"));
     }
     if (p.startsWith("/admin/kv/")) return admin(request, env, decodeURIComponent(p.slice(10)));
     if (p === "/status") {
-      const [ver, sched] = await Promise.all([env.SVITLO.get("map.ver"), env.SVITLO.get("sched.txt")]);
-      const s = { map_version: ver && Number(ver), schedule: (sched || "").split("\n").filter((l) => /^(info|day) /.test(l)),
-                  emergency_lines: (sched || "").split("\n").filter((l) => l.startsWith("acc ")).length };
+      const [ver, sched, cities] = await Promise.all([env.SVITLO.get("map.ver"), env.SVITLO.get("sched.txt"), cityList(env)]);
+      const s = { map_version: ver && Number(ver), cities: cities.map((c) => c.id),
+                  schedule: (sched || "").split("\n").filter((l) => /^(info|day) /.test(l)),
+                  emergency_lines: (sched || "").split("\n").filter((l) => /^acc[ @]/.test(l)).length };
       return new Response(JSON.stringify(s, null, 1), { headers: { "Content-Type": "application/json", ...cors } });
     }
     return env.ASSETS.fetch(request);

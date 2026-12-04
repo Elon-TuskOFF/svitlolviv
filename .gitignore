@@ -4,3 +4,4 @@ node_modules/
 crawler/data/
 crawler/out/
 __pycache__/
+deck/

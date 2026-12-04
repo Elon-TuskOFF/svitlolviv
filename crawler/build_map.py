@@ -22,13 +22,47 @@ import json, math, os, re, struct, sys, time
 from collections import Counter, defaultdict
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+CITIES = json.load(open(os.path.join(HERE, "cities.json")))
 D, OUT = os.path.join(HERE, "data"), os.path.join(HERE, "out")
-os.makedirs(OUT, exist_ok=True)
-LAT0, LON0 = 49.8397, 24.0297          # Rynok Square
+LAT0, LON0 = 49.8397, 24.0297          # map origin (Lviv: Rynok Square); set per city by configure()
 UNIT_MM = 500                           # 0.5 m per unit -> +-16 km fits in int16
-RADIUS_M = int(os.environ.get("LVIV_RADIUS_M", "6000"))   # only buildings this close to Rynok square
+RADIUS_M = int(os.environ.get("LVIV_RADIUS_M", "6000"))   # only buildings this close to the origin; 0 = all
 GROUPS = ["%d.%d" % (a, b) for a in range(1, 7) for b in (1, 2)]
 NOT_IN = 13
+
+def city_cfg(cid):
+    return next(c for c in CITIES if c["id"] == cid)
+
+def center_from_osm(path):
+    """median of the buildings' first points: a stable origin for a town without a configured centre"""
+    if not os.path.exists(path): return None
+    lats, lons = [], []
+    for e in json.load(open(path))["elements"]:
+        g = e.get("geometry") or []
+        if e["type"] == "way" and g: lats.append(g[0]["lat"]); lons.append(g[0]["lon"])
+    if not lats: return None
+    lats.sort(); lons.sort()
+    return round(lats[len(lats) // 2], 5), round(lons[len(lons) // 2], 5)
+
+LOE_GROUPS = GROUPS
+YASNO_GROUPS = ["%d.%d" % (a, b) for a in range(1, 61) for b in (1, 2)]   # Kyiv (DTEK via YASNO): 1.1 .. 60.2
+
+def city_groups(city):
+    """the city's outage groups (map byte g = 1 + index) and the byte for "not in the schedule" (0 = none)"""
+    if city.get("source") == "yasno": return YASNO_GROUPS, 0
+    return LOE_GROUPS, 13
+
+def configure(city):
+    """point the builder at one city of cities.json: data/<id>/ in, out/<id>/ out, its origin, radius, coordinate
+    unit (Lviv 0.5 m; Kyiv 1 m so that +-32 km fits in int16) and outage groups"""
+    global D, OUT, LAT0, LON0, RADIUS_M, UNIT_MM, GROUPS, NOT_IN
+    D = os.path.join(HERE, "data", city["id"]); OUT = os.path.join(HERE, "out", city["id"])
+    os.makedirs(D, exist_ok=True); os.makedirs(OUT, exist_ok=True)
+    RADIUS_M = int(city.get("radius_m", 0))
+    UNIT_MM = int(city.get("unit_mm", 500))
+    GROUPS, NOT_IN = city_groups(city)
+    c = city.get("center") or center_from_osm(os.path.join(D, "osm-buildings.json"))
+    if c: LAT0, LON0 = c
 
 def proj(lat, lon):
     x = (lon - LON0) * math.cos(math.radians(LAT0)) * 111320.0
@@ -37,7 +71,7 @@ def proj(lat, lon):
 
 # ---------- street names ----------
 TYPES = {"вулиця": "вул", "вул": "вул", "проспект": "просп", "просп": "просп", "площа": "пл", "пл": "пл",
-         "провулок": "пров", "пров": "пров", "бульвар": "бул", "бульв": "бул", "тупик": "туп", "проїзд": "проїзд",
+         "провулок": "пров", "пров": "пров", "бульвар": "бул", "бульв": "бул", "бул": "бул", "тупик": "туп", "проїзд": "проїзд",
          "узвіз": "узвіз", "шосе": "шосе", "майдан": "майдан", "алея": "алея", "набережна": "наб", "сквер": "сквер",
          "мікрорайон": "мкр"}
 TITLES = {"генерала", "ген", "академіка", "акад", "гетьмана", "гетьм", "митрополита", "митр", "полковника", "полк",
@@ -152,22 +186,32 @@ def rings_of(e):
         if len(pts) >= 3: out.append(pts)
     return out
 
-def main():
-    t0 = time.time()
+def collect():
+    """the city's buildings: [rings, street, house number, flags, bbox], the street from the building's tags, an
+    associatedStreet relation, or an OSM address point inside the outline; plus how many came from address points"""
     osm = json.load(open(os.path.join(D, "osm-buildings.json")))["elements"]
-    addr_nodes = json.load(open(os.path.join(D, "osm-addr.json")))["elements"]
-    loe = json.load(open(os.path.join(D, "loe-groups.json"))) if os.path.exists(os.path.join(D, "loe-groups.json")) else {}
-    loe_names = {sid: v["name"] for sid, v in loe.items()}
+    ap = os.path.join(D, "osm-addr.json")
+    addr_nodes = json.load(open(ap))["elements"] if os.path.exists(ap) else []
+    # associatedStreet relations: a building (or address point) with only a house number gets its street from them
+    street_of = {}
+    if os.path.exists(os.path.join(D, "osm-streetrel.json")):
+        for r in json.load(open(os.path.join(D, "osm-streetrel.json")))["elements"]:
+            name = r.get("tags", {}).get("name")
+            if not name: continue
+            for m in r.get("members", []):
+                if m.get("role") in ("house", "address"): street_of[(m["type"], m["ref"])] = name
 
-    # buildings -> polygons with an address (own tags, or an address point inside)
+    # buildings -> polygons with an address (own tags, a street relation, or an address point inside)
     blds = []   # [rings, street, number, flags]
     for e in osm:
         tg = e.get("tags", {})
         rs = rings_of(e)
         if not rs: continue
         xs = [p[0] for p in rs[0]]; ys = [p[1] for p in rs[0]]
-        if math.hypot((min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2) * UNIT_MM / 1000 > RADIUS_M: continue
-        blds.append([rs, tg.get("addr:street", ""), tg.get("addr:housenumber", ""), 0])
+        if RADIUS_M > 0 and math.hypot((min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2) * UNIT_MM / 1000 > RADIUS_M: continue
+        num = tg.get("addr:housenumber", "")
+        street = tg.get("addr:street", "") or (street_of.get((e["type"], e["id"]), "") if num else "")
+        blds.append([rs, street, num, 0])
 
     # address points: grid lookup of building bboxes
     G = 200   # units (100 m)
@@ -179,15 +223,27 @@ def main():
             for gy in range(min(ys) // G, max(ys) // G + 1): grid[gx, gy].append(i)
     from_points = 0
     for n in addr_nodes:
-        tg = n.get("tags", {})
+        tg = dict(n.get("tags", {}))
+        if "addr:street" not in tg and ("node", n["id"]) in street_of: tg["addr:street"] = street_of[("node", n["id"])]
         if "addr:housenumber" not in tg or "addr:street" not in tg: continue
         p = proj(n["lat"], n["lon"])
         for i in grid.get((p[0] // G, p[1] // G), []):
             b = blds[i]
-            if b[2]: continue
+            if b[1] and b[2]: continue
             x0, y0, x1, y1 = b[4]
             if x0 <= p[0] <= x1 and y0 <= p[1] <= y1 and any(inside(p, r) for r in b[0]):
                 b[1], b[2], b[3] = tg["addr:street"], tg["addr:housenumber"], 1; from_points += 1; break
+    for b in blds:                         # a house number without a street can't be looked up
+        if b[2] and not b[1]: b[2] = ""
+    return blds, from_points
+
+def main(city=None):
+    if city: configure(city)
+    os.makedirs(OUT, exist_ok=True)
+    t0 = time.time()
+    loe = json.load(open(os.path.join(D, "loe-groups.json"))) if os.path.exists(os.path.join(D, "loe-groups.json")) else {}
+    loe_names = {sid: v["name"] for sid, v in loe.items()}
+    blds, from_points = collect()
 
     osm_streets = {b[1] for b in blds if b[1] and b[2]}
     smap = street_match(loe_names, osm_streets)           # osm name -> loe id
@@ -236,7 +292,7 @@ def main():
                 if real:
                     if len(real) > 1: flags |= 4
                     group = GROUPS.index(real.most_common(1)[0][0]) + 1
-                else: group = NOT_IN
+                elif NOT_IN: group = NOT_IN
                 st["matched"] += 1
         else: st["no address"] += 1
         label = ""
@@ -276,6 +332,8 @@ def main():
     rep.append("most common OSM streets with no LOE match: " + "; ".join("%s (%d)" % kv for kv in unmatched.most_common(25)))
     open(os.path.join(OUT, "match-report.txt"), "w").write("\n".join(rep) + "\n")
     print("\n".join(rep))
+    return {"version": ver, "polygons": len(out_b), "addressed": st["addressed"], "matched": st["matched"],
+            "center": [LAT0, LON0], "radius_m": RADIUS_M, "unit_mm": UNIT_MM, "groups": GROUPS, "notin": NOT_IN}
 
 if __name__ == "__main__":
     main()

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <title>Світло Львів — мапа: де є світло</title>
-<meta name="description" content="Неофіційна мапа Львова: кожен будинок у радіусі 6 км — є світло чи немає, за графіками Львівобленерго.">
+<meta name="description" content="Неофіційна мапа Львова та міст Львівщини: кожен будинок — є світло чи немає, за графіками Львівобленерго.">
 <meta name="theme-color" content="#000000">
 <style>
   :root { --bg: #000; --map: #2e2e2e; --card: #161616; --txt: #e8e8e8; --dim: #9a9a9a; --acc: #3584e4; --warn: #ffa348; }
@@ -12,8 +12,10 @@
   html, body { margin: 0; height: 100%; background: var(--bg); color: var(--txt);
     font: 15px/1.35 system-ui, -apple-system, "Segoe UI", Roboto, "Inter", sans-serif; overflow: hidden; }
   #app { display: flex; flex-direction: column; height: 100dvh; }
-  header { display: flex; align-items: center; gap: 12px; padding: 10px 16px; }
+  header { display: flex; align-items: center; gap: 8px; padding: 10px 16px; }
   header h1 { font-size: 19px; font-weight: 600; margin: 0; letter-spacing: .2px; }
+  header select { font: inherit; font-size: 19px; font-weight: 600; color: var(--txt); background: #1a1a1a;
+    border: 1px solid #333; border-radius: 10px; padding: 3px 8px; cursor: pointer; max-width: 60vw; }
   header .info { color: var(--dim); font-size: 13px; margin-left: auto; text-align: right; }
   #wrap { position: relative; flex: 1; min-height: 0; background: var(--map); touch-action: none; }
   canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; }
@@ -41,20 +43,35 @@
   .time { display: flex; align-items: center; gap: 12px; margin-top: 10px; }
   .time label { font-size: 16px; min-width: 190px; }
   .time label.future { color: var(--warn); }
-  .time input { flex: 1; accent-color: var(--acc); }
+  .ruler { position: relative; flex: 1; height: 46px; cursor: pointer; touch-action: none; user-select: none; outline: none; }
+  .ruler .track { position: absolute; left: 0; right: 0; top: 12px; height: 6px; border-radius: 3px; background: #2a2a2a; }
+  .ruler .ivs { position: absolute; left: 0; right: 0; top: 12px; height: 6px; }
+  .ruler .ivs i { position: absolute; top: 0; height: 6px; border-radius: 3px; background: var(--warn); }
+  .ruler .ticks { position: absolute; left: 0; right: 0; top: 20px; height: 26px; }
+  .ruler .ticks i { position: absolute; top: 0; width: 1px; height: 5px; background: #555; }
+  .ruler .ticks i.mj { height: 9px; background: #8a8a8a; }
+  .ruler .ticks i.day { height: 13px; width: 2px; background: #d8d8d8; }
+  .ruler .ticks b { position: absolute; top: 12px; transform: translateX(-50%); font-size: 11px; font-weight: 400;
+    color: #8a8a8a; white-space: nowrap; }
+  .ruler .ticks b.day { color: var(--txt); font-weight: 600; }
+  .ruler .nowmk { position: absolute; top: 5px; width: 2px; height: 20px; margin-left: -1px; background: var(--acc); }
+  .ruler .thumb { position: absolute; top: 6px; width: 18px; height: 18px; margin-left: -9px; border-radius: 50%;
+    background: #f5f5f5; box-shadow: 0 1px 5px #000c; }
+  .ruler:focus-visible .thumb { outline: 2px solid var(--acc); outline-offset: 2px; }
   .time button { border: 0; border-radius: 10px; background: var(--acc); color: #fff; padding: 6px 14px; font-size: 14px;
     cursor: pointer; visibility: hidden; }
   .about { color: #707070; font-size: 12px; margin-top: 8px; }
   .about a { color: #8a8a8a; }
-  @media (max-width: 560px) { header .info { display: none; } .time label { min-width: 0; font-size: 15px; } }
+  @media (max-width: 560px) { header .info { display: none; } .time label { min-width: 0; font-size: 15px; flex: 1; }
+    .time { flex-wrap: wrap; row-gap: 4px; } .ruler { order: 3; flex-basis: 100%; } }
 </style>
 </head>
 <body>
 <div id="app">
-  <header><h1>Світло Львів</h1><div class="info" id="info"></div></header>
+  <header><h1>Світло</h1><select id="city" aria-label="Місто"><option value="lviv">Львів</option></select><div class="info" id="info"></div></header>
   <div id="wrap">
     <canvas id="c"></canvas>
-    <div id="loading">Завантажую мапу Львова…</div>
+    <div id="loading">Завантажую мапу…</div>
     <div class="scale" id="scale" hidden><span></span><i></i></div>
     <div class="zoom"><button id="zin" aria-label="Наблизити">+</button><button id="zout" aria-label="Віддалити">−</button>
       <button id="zall" class="small">усе</button></div>
@@ -66,10 +83,15 @@
       <span><i class="sw" style="background:#000"></i><b id="pOff">немає світла</b></span>
       <span><i class="sw" style="background:#4a4a4a"></i>невідомо</span>
     </div>
-    <div class="time"><label id="tl"></label><input type="range" id="slider" min="0" max="1440" step="15"><button id="now">Зараз</button></div>
-    <div class="about">Неофіційний сервіс. Графіки й черги — з сайту <a href="https://poweron.loe.lviv.ua" rel="noopener">Львівобленерго</a>,
+    <div class="time"><label id="tl"></label>
+      <div class="ruler" id="ruler" role="slider" tabindex="0" aria-label="Час" aria-valuemin="0">
+        <div class="track"></div><div class="ivs" id="ivs"></div><div class="ticks" id="ticks"></div>
+        <div class="nowmk" id="nowmk"></div><div class="thumb" id="thumb"></div></div>
+      <button id="now">Зараз</button></div>
+    <div class="about">Неофіційний сервіс. Графіки й черги — з сайтів <a href="https://poweron.loe.lviv.ua" rel="noopener">Львівобленерго</a>
+      і <a href="https://yasno.ua" rel="noopener">YASNO</a> (ДТЕК Київські електромережі),
       будинки © <a href="https://www.openstreetmap.org/copyright" rel="noopener">учасники OpenStreetMap</a> (ODbL).
-      Адреси зіставлено автоматично — свою чергу перевіряйте на офіційному сайті.</div>
+      Адреси зіставлено автоматично — свою чергу перевіряйте на офіційному сайті. Сірі будинки — без адреси в OpenStreetMap.</div>
   </footer>
 </div>
 <script>
@@ -77,8 +99,21 @@
 const GROUPS = ["1.1","1.2","2.1","2.2","3.1","3.2","4.1","4.2","5.1","5.2","6.1","6.2"], NOTIN = 13;
 const $ = (id) => document.getElementById(id);
 const cv = $("c"), ctx = cv.getContext("2d"), wrap = $("wrap");
-let M = null;                     // map: {nb, b: {v0,nv,g,f,x0,y0,x1,y1,lab}, v, labels, radius, paths}
-let S = { days: [], info: "", acc: new Map() };
+let CITIES = [{ id: "lviv", name: "Львів" }], city = "lviv";
+let M = null;                     // map of the shown city: {nb, b: [{p: Path2D, g, f, x0..y1, lab}], bbox, grid}
+let S = { days: [], info: "", acc: {}, reg: {} };   // Lvivoblenergo schedule, emergencies per city, other regions
+// the shown city's outage groups (map byte g = 1 + index), "not in the schedule" byte (0 = none), schedule
+const CUR = () => CITIES.find((c) => c.id === city) || {};
+const isYasno = () => CUR().source === "yasno";
+const cityGroups = () => CUR().groups || GROUPS;
+const cityNotin = () => (CUR().notin !== undefined ? CUR().notin : NOTIN);
+const cityDays = () => (isYasno() ? (S.reg[city] || {}).days || [] : S.days);
+const groupName = (g) => { const L = cityGroups(); return g >= 1 && g <= L.length ? L[g - 1] : ""; };
+const groupWord = () => (isYasno() ? "Група" : "Черга");
+function setInfo() {
+  const info = isYasno() ? (S.reg[city] || {}).info : S.info, who = isYasno() ? "ДТЕК (YASNO)" : "Львівобленерго";
+  $("info").textContent = info ? `${who}, станом на ${info}` : "";
+}
 let toff = -1;                    // -1 = now, else minutes since today 00:00 (Kyiv)
 let view = { cx: 0, cy: 0, s: 0 }, sel = -1, dpr = 1;
 
@@ -95,15 +130,18 @@ function todayStart() { const n = Date.now(), k = kyiv(n); return n - k.min * 60
 function tNow() { return toff < 0 ? Date.now() : todayStart() + toff * 60000; }
 
 // ---------- data ----------
-async function loadMap() {
-  const r = await fetch("/map.bin");
+const G = 400;                    // spatial grid cell: 400 units = 200 m
+async function loadMap(id) {
+  const c = CITIES.find((x) => x.id === id);
+  const r = await fetch(`/m/${id}.bin` + (c && c.version ? `?v=${c.version}` : ""));
   if (!r.ok) throw new Error("map " + r.status);
   const buf = await r.arrayBuffer(), dv = new DataView(buf);
   if (String.fromCharCode(...new Uint8Array(buf, 0, 4)) !== "LVM2") throw new Error("bad map");
-  const nb = dv.getUint32(20, true), nv = dv.getUint32(24, true), nl = dv.getUint32(28, true), radius = dv.getUint32(32, true);
+  const nb = dv.getUint32(20, true), nv = dv.getUint32(24, true), nl = dv.getUint32(28, true);
+  const unit = (dv.getUint32(16, true) || 500) / 1000;            // metres per map unit (Lviv 0.5, Kyiv 1)
   const v = new Int16Array(buf, 36 + nb * 20, nv * 2), labels = new Uint8Array(buf, 36 + nb * 20 + nv * 4, nl);
-  const b = new Array(nb), dec = new TextDecoder();
-  const labCache = new Map();
+  const b = new Array(nb), dec = new TextDecoder(), labCache = new Map(), grid = new Map();
+  let minx = 1e9, miny = 1e9, maxx = -1e9, maxy = -1e9;
   for (let i = 0; i < nb; i++) {
     const o = 36 + i * 20, lo = dv.getUint32(o + 16, true);
     let lab = labCache.get(lo);
@@ -111,107 +149,176 @@ async function loadMap() {
     const p = new Path2D(), v0 = dv.getUint32(o, true), n = dv.getUint16(o + 4, true);
     for (let k = 0; k < n; k++) { const x = v[2 * (v0 + k)], y = -v[2 * (v0 + k) + 1]; k ? p.lineTo(x, y) : p.moveTo(x, y); }
     p.closePath();
-    b[i] = { v0, n, g: dv.getUint8(o + 6), f: dv.getUint8(o + 7), x0: dv.getInt16(o + 8, true), y0: dv.getInt16(o + 10, true),
-             x1: dv.getInt16(o + 12, true), y1: dv.getInt16(o + 14, true), lab, p };
+    const x0 = dv.getInt16(o + 8, true), y0 = dv.getInt16(o + 10, true), x1 = dv.getInt16(o + 12, true), y1 = dv.getInt16(o + 14, true);
+    b[i] = { p, g: dv.getUint8(o + 6), f: dv.getUint8(o + 7), x0, y0, x1, y1, lab };
+    if (x0 < minx) minx = x0; if (y0 < miny) miny = y0; if (x1 > maxx) maxx = x1; if (y1 > maxy) maxy = y1;
+    const key = Math.floor((x0 + x1) / 2 / G) + "," + Math.floor((y0 + y1) / 2 / G);
+    let cell = grid.get(key);
+    if (!cell) grid.set(key, cell = { i: [], ep: -1, p: null });
+    cell.i.push(i);
   }
-  M = { nb, b, v, radius };
+  M = { nb, b, bbox: { minx, miny, maxx, maxy }, grid, unit };
+  st = new Int8Array(nb); stMinute = -1; ep++; bmpDirty = true; sel = -1;
 }
 async function loadSched() {
   const t = await (await fetch("/sched.txt", { cache: "no-cache" })).text();
-  const days = [], acc = new Map(); let info = "", d = null;
+  const days = [], acc = {}, reg = {}; let info = "", d = null;
   for (const l of t.split("\n")) {
     const w = l.split(" ");
-    if (w[0] === "day") { d = { day: w[1], g: {} }; days.push(d); }
+    if (w[0].startsWith("@")) {                    // "@kyiv day ..", "@kyiv g 19.1 300-570", "@kyiv info .."
+      const r = reg[w[0].slice(1)] || (reg[w[0].slice(1)] = { days: [], info: "" });
+      if (w[1] === "day") r.days.push({ day: w[2], g: {} });
+      else if (w[1] === "info") r.info = w.slice(2).join(" ");
+      else if (w[1] === "g" && r.days.length) r.days[r.days.length - 1].g[w[2]] = w.slice(3).filter(Boolean).map((x) => x.split("-").map(Number));
+    }
+    else if (w[0] === "day") { d = { day: w[1], g: {} }; days.push(d); }
     else if (w[0] === "info") info = l.slice(5);
     else if (w[0] === "g" && d) d.g[w[1]] = w.slice(2).filter(Boolean).map((x) => x.split("-").map(Number));
-    else if (w[0] === "acc") { const u = +w[1]; for (const i of w.slice(2)) if (i) acc.set(+i, Math.max(u, acc.get(+i) || 0)); }
+    else if (w[0] === "acc" || w[0].startsWith("acc@")) {      // "acc <until> idx.." = Lviv, "acc@<city> <until> idx.."
+      const id = w[0] === "acc" ? "lviv" : w[0].slice(4), u = +w[1], m = acc[id] || (acc[id] = new Map());
+      for (const i of w.slice(2)) if (i) m.set(+i, Math.max(u, m.get(+i) || 0));
+    }
   }
-  S = { days, info, acc };
-  $("info").textContent = info ? `Львівобленерго, станом на ${info}` : "";
+  S = { days, info, acc, reg };
+  setInfo();
+  stMinute = -1;
   setupSlider();
 }
 
-// status: 1 power, 0 none, -1 unknown; why 1 schedule, 2 emergency
+// ---------- status: 1 power, 0 none, -1 unknown ----------
 function groupStatus(t) {
-  const k = kyiv(t), d = S.days.find((x) => x.day === k.day), st = new Int8Array(14);
-  st[0] = -1; st[NOTIN] = 1;
-  GROUPS.forEach((g, i) => { st[i + 1] = !d ? -1 : (d.g[g] || []).some(([a, b]) => k.min >= a && k.min < b) ? 0 : 1; });
-  return { st, k, d };
+  const k = kyiv(t), d = cityDays().find((x) => x.day === k.day), gs = new Int8Array(256).fill(-1);
+  if (cityNotin()) gs[cityNotin()] = 1;
+  cityGroups().forEach((g, i) => { gs[i + 1] = !d ? -1 : (d.g[g] || []).some(([a, b]) => k.min >= a && k.min < b) ? 0 : 1; });
+  return { st: gs, k, d };
 }
-function status(i, t, gs) {
-  const u = S.acc.get(i);
+function status(i, t, gs) {                          // -> [status, why]  why: 1 schedule, 2 emergency
+  const u = (S.acc[city] || new Map()).get(i);
   if (u && t < u * 1000 && t >= Date.now() - 60000) return [0, 2];
-  const s = gs.st[M.b[i].g <= NOTIN ? M.b[i].g : 0];
+  const s = gs.st[M.b[i].g];
   return [s, s === 0 ? 1 : 0];
 }
-
-// ---------- drawing ----------
-let paths = null, pathT = -1;
-function buildPaths(t) {
-  const gs = groupStatus(t), P = [new Path2D(), new Path2D(), new Path2D()], cnt = [0, 0, 0];
-  for (let i = 0; i < M.nb; i++) { const [s] = status(i, t, gs), k = s === 1 ? 0 : s === 0 ? 1 : 2; P[k].addPath(M.b[i].p); cnt[k]++; }
-  paths = P; pathT = Math.floor(t / 60000);
+let st = null, stMinute = -1, ep = 0;               // per-building status at the shown minute; ep bumps on change
+function updateStatus() {
+  const t = tNow(), minute = Math.floor(t / 60000);
+  if (minute === stMinute) return;
+  stMinute = minute;
+  const gs = groupStatus(t), cnt = [0, 0, 0];
+  for (let i = 0; i < M.nb; i++) { const s = status(i, t, gs)[0]; st[i] = s; cnt[s === 1 ? 0 : s === 0 ? 1 : 2]++; }
+  ep++; bmpDirty = true;
   const known = cnt[0] + cnt[1];
   $("pOn").textContent = `є світло ${known ? Math.round(cnt[0] * 100 / known) : 0}%`;
   $("pOff").textContent = `немає ${known ? Math.round(cnt[1] * 100 / known) : 0}%`;
 }
+const layer = (s) => (s === 1 ? 0 : s === 0 ? 1 : 2);
+
+// ---------- drawing ----------
+// Zoomed out, the whole city is one pre-drawn picture (rebuilt only when the minute or the slider changes), so
+// zooming and panning just move an image. Zoomed in, only the 200 m cells on screen are drawn as crisp outlines.
+let bmp = null, bmpS = 0, bmpDirty = true, bmpBuiltAt = 0, interacting = false, idleTimer = 0;
+function buildBitmap() {
+  const { minx, miny, maxx, maxy } = M.bbox, wU = maxx - minx + 1, hU = maxy - miny + 1;
+  let s = Math.min(3072 / wU, 3072 / hU);
+  if (wU * hU * s * s > 9e6) s = Math.sqrt(9e6 / (wU * hU));
+  const w = Math.ceil(wU * s), h = Math.ceil(hU * s);
+  if (!bmp || bmp.width !== w || bmp.height !== h) {
+    bmp = typeof OffscreenCanvas !== "undefined" ? new OffscreenCanvas(w, h) : Object.assign(document.createElement("canvas"), { width: w, height: h });
+  }
+  const g = bmp.getContext("2d");
+  g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, w, h);
+  g.setTransform(s, 0, 0, s, -minx * s, maxy * s);
+  const P = [new Path2D(), new Path2D(), new Path2D()];
+  for (let i = 0; i < M.nb; i++) P[layer(st[i])].addPath(M.b[i].p);
+  g.fillStyle = "#4a4a4a"; g.fill(P[2]); g.fillStyle = "#ffffff"; g.fill(P[0]); g.fillStyle = "#000000"; g.fill(P[1]);
+  bmpS = s; bmpDirty = false; bmpBuiltAt = performance.now();
+}
+function cellPaths(cell) {
+  if (cell.ep !== ep) {
+    const P = [new Path2D(), new Path2D(), new Path2D()];
+    for (const i of cell.i) P[layer(st[i])].addPath(M.b[i].p);
+    cell.p = P; cell.ep = ep;
+  }
+  return cell.p;
+}
 function draw() {
   if (!M) return;
-  const t = tNow();
-  if (!paths || Math.floor(t / 60000) !== pathT) buildPaths(t);
+  updateStatus();
   const W = cv.width, H = cv.height, s = view.s * dpr;
+  const ox = W / 2 - view.cx * s, oy = H / 2 + view.cy * s;       // screen = (x*s + ox, -y*s + oy)
   ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.fillStyle = "#2e2e2e"; ctx.fillRect(0, 0, W, H);
-  ctx.setTransform(s, 0, 0, s, W / 2 - view.cx * s, H / 2 + view.cy * s);
-  if (M.radius) { ctx.beginPath(); ctx.arc(0, 0, M.radius * 2, 0, 7); ctx.lineWidth = 1.2 / s; ctx.strokeStyle = "#5a5a5a"; ctx.stroke(); }
-  ctx.fillStyle = "#4a4a4a"; ctx.fill(paths[2]);
-  ctx.fillStyle = "#ffffff"; ctx.fill(paths[0]);
-  ctx.fillStyle = "#000000"; ctx.fill(paths[1]);
-  if (view.s > 0.35) {                    // outlines once houses are big enough
-    ctx.lineWidth = 1 / s;
-    ctx.strokeStyle = "#9c9c9c"; ctx.stroke(paths[0]);
-    ctx.strokeStyle = "#6a6a6a"; ctx.stroke(paths[1]); ctx.stroke(paths[2]);
+  const useBmp = s <= bmpS * 2.5 || !bmpS || (interacting && s <= bmpS * 8);
+  if (useBmp) {
+    if (bmpDirty) {
+      if (!bmp || performance.now() - bmpBuiltAt > 150) buildBitmap();
+      else setTimeout(redraw, 160);                // slider dragging: rebuild at most ~6 times a second
+    }
+    const k = s / bmpS, { minx, maxy } = M.bbox;
+    ctx.imageSmoothingEnabled = true;
+    ctx.setTransform(k, 0, 0, k, minx * s + ox, -maxy * s + oy);
+    ctx.drawImage(bmp, 0, 0);
+  } else {
+    ctx.setTransform(s, 0, 0, s, ox, oy);
+    const x0 = -ox / s, x1 = (W - ox) / s, y0 = -(H - oy) / s, y1 = oy / s;
+    const cells = [];
+    for (let cx = Math.floor(x0 / G) - 1; cx <= Math.floor(x1 / G) + 1; cx++)
+      for (let cy = Math.floor(y0 / G) - 1; cy <= Math.floor(y1 / G) + 1; cy++) {
+        const c = M.grid.get(cx + "," + cy);
+        if (c) cells.push(cellPaths(c));
+      }
+    const col = ["#ffffff", "#000000", "#4a4a4a"], order = [2, 0, 1];
+    for (const L of order) { ctx.fillStyle = col[L]; for (const P of cells) ctx.fill(P[L]); }
+    if (view.s / M.unit > 0.7) {                   // outlines once houses are big enough (0.7 px per metre)
+      ctx.lineWidth = 1 / s;
+      ctx.strokeStyle = "#9c9c9c"; for (const P of cells) ctx.stroke(P[0]);
+      ctx.strokeStyle = "#6a6a6a"; for (const P of cells) { ctx.stroke(P[1]); ctx.stroke(P[2]); }
+    }
   }
-  if (sel >= 0) { ctx.lineWidth = 3 / s; ctx.strokeStyle = "#ffa348"; ctx.stroke(M.b[sel].p); }
-  // scale bar
-  const mpp = 0.5 / view.s, nice = [10, 20, 50, 100, 200, 500, 1000, 2000, 5000];
+  if (sel >= 0) { ctx.setTransform(s, 0, 0, s, ox, oy); ctx.lineWidth = 3 / s; ctx.strokeStyle = "#ffa348"; ctx.stroke(M.b[sel].p); }
+  const mpp = M.unit / view.s, nice = [10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000];
   let L = 10; for (const n of nice) if (n / mpp <= 140) L = n;
   $("scale").firstChild.textContent = L >= 1000 ? `${L / 1000} км` : `${L} м`;
   $("scale").lastChild.style.width = `${L / mpp}px`;
 }
 let raf = 0;
 const redraw = () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; draw(); }); };
+function busy() {                                  // while a finger or the wheel is moving: fast picture; then sharp
+  interacting = true; clearTimeout(idleTimer);
+  idleTimer = setTimeout(() => { interacting = false; redraw(); }, 180);
+}
 
 function resize() {
   dpr = window.devicePixelRatio || 1;
   cv.width = Math.round(wrap.clientWidth * dpr); cv.height = Math.round(wrap.clientHeight * dpr);
+  buildRuler();
   redraw();
 }
 function fitAll() {
-  const r = (M?.radius || 6000) * 2;     // map units are 0.5 m
-  view = { cx: 0, cy: 0, s: Math.min(wrap.clientWidth, wrap.clientHeight) / (2.05 * r) };
+  const { minx, miny, maxx, maxy } = M.bbox;
+  view = { cx: (minx + maxx) / 2, cy: (miny + maxy) / 2, s: fitScale() };
 }
 
 // ---------- info card ----------
 function showCard() {
   const c = $("card");
+  drawIvs();
   if (sel < 0) { c.style.display = "none"; return; }
   const b = M.b[sel], t = tNow(), gs = groupStatus(t), [s, why] = status(sel, t, gs);
-  const gname = b.g >= 1 && b.g <= 12 ? GROUPS[b.g - 1] : "";
-  let st = "", sub = "";
-  if (why === 2) st = `Аварійне відключення, орієнтовно до ${hm(kyiv(S.acc.get(sel) * 1000).min)}`;
-  else if (b.g === NOTIN) st = "Світло є — будинок не входить у графік відключень";
-  else if (!gname) st = b.f & 8 ? "Львівобленерго не має цього номера будинку" : b.f & 2 ? "Для цієї вулиці ще немає даних" :
-                       b.lab ? "Адресу не вдалося зіставити" : "Невідомо — немає адреси";
-  else if (s < 0) st = `Черга ${gname} — графіка на цей день ще немає`;
+  const gname = groupName(b.g), W = groupWord();
+  let stt = "", sub = "";
+  if (why === 2) stt = `Аварійне відключення, орієнтовно до ${hm(kyiv(S.acc[city].get(sel) * 1000).min)}`;
+  else if (cityNotin() && b.g === cityNotin()) stt = "Світло є — будинок не входить у графік відключень";
+  else if (!gname) stt = b.f & 8 ? "Львівобленерго не має цього номера будинку" : b.f & 2 ? "Для цієї вулиці ще немає даних" :
+                        b.lab ? "Адресу не вдалося зіставити" : "Невідомо — немає адреси";
+  else if (s < 0) stt = `${W} ${gname} — графіка на цей день ще немає`;
   else {
     const iv = gs.d?.g[gname] || [], m = gs.k.min;
-    if (s === 0) { const cur = iv.find(([a, e]) => m >= a && m < e); st = `Черга ${gname} — немає світла до ${hm(cur[1])}`; }
+    if (s === 0) { const cur = iv.find(([a, e]) => m >= a && m < e); stt = `${W} ${gname} — немає світла до ${hm(cur[1])}`; }
     else { const nx = iv.filter(([a]) => a > m).sort((x, y) => x[0] - y[0])[0];
-      st = nx ? `Черга ${gname} — світло є, наступне відключення ${hm(nx[0])}–${hm(nx[1])}` : `Черга ${gname} — світло є, відключень більше немає`; }
+      stt = nx ? `${W} ${gname} — світло є, наступне відключення ${hm(nx[0])}–${hm(nx[1])}` : `${W} ${gname} — світло є, відключень більше немає`; }
     sub = iv.length ? "Відключення: " + iv.map(([a, e]) => `${hm(a)}–${hm(e)}`).join(", ") : "Цього дня відключень не заплановано";
   }
   c.querySelector(".addr").textContent = b.lab || "(без адреси в OpenStreetMap)";
-  c.querySelector(".st").textContent = st; c.querySelector(".st").className = "st" + (s === 0 ? " off" : "");
+  c.querySelector(".st").textContent = stt; c.querySelector(".st").className = "st" + (s === 0 ? " off" : "");
   c.querySelector(".sub").textContent = sub;
   c.style.display = "block";
 }
@@ -219,20 +326,28 @@ function pick(px, py) {
   const s = view.s, mx = view.cx + (px - wrap.clientWidth / 2) / s, my = view.cy - (py - wrap.clientHeight / 2) / s;
   const tol = 14 / s; let best = -1, area = Infinity, near = -1, nd = tol * tol;
   ctx.setTransform(1, 0, 0, 1, 0, 0);
-  for (let i = 0; i < M.nb; i++) {
-    const b = M.b[i];
-    if (mx < b.x0 - tol || mx > b.x1 + tol || my < b.y0 - tol || my > b.y1 + tol) continue;
-    if (ctx.isPointInPath(b.p, mx, -my)) { const a = (b.x1 - b.x0 + 1) * (b.y1 - b.y0 + 1); if (a < area) { area = a; best = i; } continue; }
-    const dx = Math.max(b.x0 - mx, 0, mx - b.x1), dy = Math.max(b.y0 - my, 0, my - b.y1);
-    if (dx * dx + dy * dy < nd) { nd = dx * dx + dy * dy; near = i; }
+  const gx = Math.floor(mx / G), gy = Math.floor(my / G), r = 1 + Math.ceil(tol / G);
+  for (let cx = gx - r; cx <= gx + r; cx++) for (let cy = gy - r; cy <= gy + r; cy++) {
+    const c = M.grid.get(cx + "," + cy); if (!c) continue;
+    for (const i of c.i) {
+      const b = M.b[i];
+      if (mx < b.x0 - tol || mx > b.x1 + tol || my < b.y0 - tol || my > b.y1 + tol) continue;
+      if (ctx.isPointInPath(b.p, mx, -my)) { const a = (b.x1 - b.x0 + 1) * (b.y1 - b.y0 + 1); if (a < area) { area = a; best = i; } continue; }
+      const dx = Math.max(b.x0 - mx, 0, mx - b.x1), dy = Math.max(b.y0 - my, 0, my - b.y1);
+      if (dx * dx + dy * dy < nd) { nd = dx * dx + dy * dy; near = i; }
+    }
   }
   sel = best >= 0 ? best : near; showCard(); redraw();
 }
 
 // ---------- gestures: drag, pinch, wheel, double click ----------
 const ptrs = new Map(); let moved = false, last = null, pinch = null, lastTap = 0;
-function zoomAt(f, px, py) {
-  const ns = Math.min(8, Math.max(0.02, view.s * f)), w2 = wrap.clientWidth / 2, h2 = wrap.clientHeight / 2;
+function fitScale() {
+  const { minx, miny, maxx, maxy } = M.bbox;
+  return Math.min(wrap.clientWidth / (maxx - minx + 1), wrap.clientHeight / (maxy - miny + 1)) * 0.95;
+}
+function zoomAt(f, px, py) {                       // no further out than half the whole-city view
+  const ns = Math.min(M ? 16 * M.unit : 8, Math.max(M ? fitScale() * 0.5 : 0.005, view.s * f)), w2 = wrap.clientWidth / 2, h2 = wrap.clientHeight / 2;
   const mx = view.cx + (px - w2) / view.s, my = view.cy - (py - h2) / view.s;
   view.s = ns; view.cx = mx - (px - w2) / ns; view.cy = my + (py - h2) / ns; redraw();
 }
@@ -246,12 +361,14 @@ cv.addEventListener("pointermove", (e) => {
   if (!ptrs.has(e.pointerId)) return;
   ptrs.set(e.pointerId, pos(e));
   if (ptrs.size >= 2 && pinch) {
+    busy();
     const [a, b] = [...ptrs.values()], mid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
     if (last) { view.cx -= (mid[0] - last[0]) / view.s; view.cy += (mid[1] - last[1]) / view.s; }
     zoomAt(pinch.s * Math.hypot(a[0] - b[0], a[1] - b[1]) / pinch.d / view.s, mid[0], mid[1]); last = mid;
   } else if (ptrs.size === 1) {
     const p = pos(e);
     if (!moved && Math.hypot(p[0] - last[0], p[1] - last[1]) < 6) return;
+    busy();
     moved = true; view.cx -= (p[0] - last[0]) / view.s; view.cy += (p[1] - last[1]) / view.s; last = p; redraw();
   }
 });
@@ -265,7 +382,7 @@ const up = (e) => {
   }
 };
 cv.addEventListener("pointerup", up); cv.addEventListener("pointercancel", up);
-cv.addEventListener("wheel", (e) => { e.preventDefault(); const p = pos(e); zoomAt(Math.exp(-e.deltaY * 0.0015), p[0], p[1]); }, { passive: false });
+cv.addEventListener("wheel", (e) => { e.preventDefault(); busy(); const p = pos(e); zoomAt(Math.exp(-e.deltaY * 0.0015), p[0], p[1]); }, { passive: false });
 $("zin").onclick = () => zoomAt(2, wrap.clientWidth / 2, wrap.clientHeight / 2);
 $("zout").onclick = () => zoomAt(0.5, wrap.clientWidth / 2, wrap.clientHeight / 2);
 $("zall").onclick = () => { fitAll(); redraw(); };
@@ -274,31 +391,122 @@ $("card").querySelector(".x").onclick = () => { sel = -1; showCard(); redraw(); 
 // ---------- time slider ----------
 function span() {
   const t0 = todayStart(); let end = 1440;
-  for (const d of S.days) { const m = Math.round((Date.parse(d.day + "T00:00:00+02:00") - t0) / 60000) + 1440; if (m > end && m <= 3 * 1440) end = m; }
+  for (const d of cityDays()) { const m = Math.round((Date.parse(d.day + "T00:00:00+02:00") - t0) / 60000) + 1440; if (m > end && m <= 3 * 1440) end = m; }
   return end;
 }
-function setupSlider() { $("slider").max = span() - 1; updTime(); }
+// a ruler from today 00:00 to the end of the last day with a schedule: hour marks, labelled majors, a mark per
+// midnight, "now" in blue, and the selected building's outage hours as orange bars
+let SPAN = 1440;
+const ruler = $("ruler");
+const pct = (m) => (m / SPAN * 100).toFixed(3) + "%";
+const nowMin = () => (Date.now() - todayStart()) / 60000;
+function dayOffset(day) {
+  return Math.round((Date.parse(day + "T00:00:00Z") - Date.parse(kyiv(Date.now()).day + "T00:00:00Z")) / 86400000);
+}
+function buildRuler() {
+  SPAN = span();
+  const w = ruler.clientWidth || 300, pxh = w / (SPAN / 60);
+  const lab = pxh * 3 >= 34 ? 3 : pxh * 6 >= 34 ? 6 : 12, minor = pxh >= 4 ? 1 : 3, t0 = todayStart();
+  let html = "";
+  for (let h = 0; h * 60 < SPAN; h += minor) {
+    const m = h * 60, edge = m === 0 ? ";transform:none" : "";
+    if (m % 1440 === 0) {
+      const k = kyiv(t0 + m * 60000 + 3600e3);
+      html += `<i class="day" style="left:${pct(m)}"></i><b class="day" style="left:${pct(m)}${edge}">${WD[k.wd] || k.wd} ${+k.day.slice(8)}</b>`;
+    } else {
+      const major = (h % 24) % lab === 0;
+      html += `<i class="${major ? "mj" : ""}" style="left:${pct(m)}"></i>`;
+      if (major && SPAN - m > lab * 60 * 0.45) html += `<b style="left:${pct(m)}">${String(h % 24).padStart(2, "0")}</b>`;
+    }
+  }
+  $("ticks").innerHTML = html;
+  ruler.setAttribute("aria-valuemax", SPAN - 1);
+  updRuler();
+}
+function drawIvs() {
+  let html = "";
+  if (sel >= 0 && M) {
+    const gname = groupName(M.b[sel].g);
+    if (gname) for (const d of cityDays()) {
+      const off = dayOffset(d.day) * 1440;
+      for (const [a, b] of d.g[gname] || []) {
+        const x0 = Math.max(0, off + a), x1 = Math.min(SPAN, off + b);
+        if (x1 > x0) html += `<i style="left:${pct(x0)};width:${((x1 - x0) / SPAN * 100).toFixed(3)}%"></i>`;
+      }
+    }
+  }
+  $("ivs").innerHTML = html;
+}
+function updRuler() {
+  const cur = Math.round((tNow() - todayStart()) / 60000);
+  $("thumb").style.left = pct(Math.min(cur, SPAN));
+  $("nowmk").style.left = pct(nowMin());
+  ruler.setAttribute("aria-valuenow", cur); ruler.setAttribute("aria-valuetext", $("tl").textContent);
+  drawIvs();
+}
+function setFromX(x) {
+  const r = ruler.getBoundingClientRect(), f = Math.min(1, Math.max(0, (x - r.left) / r.width));
+  let m = Math.round(f * SPAN / 15) * 15; if (m >= SPAN) m = SPAN - 15;
+  toff = Math.abs(m - nowMin()) < 8 ? -1 : m;      // close to now: snap back to "now"
+  updTime();
+}
+let rulerDrag = false;
+ruler.addEventListener("pointerdown", (e) => { rulerDrag = true; ruler.setPointerCapture(e.pointerId); setFromX(e.clientX); });
+ruler.addEventListener("pointermove", (e) => { if (rulerDrag) setFromX(e.clientX); });
+ruler.addEventListener("pointerup", () => { rulerDrag = false; });
+ruler.addEventListener("pointercancel", () => { rulerDrag = false; });
+ruler.addEventListener("keydown", (e) => {
+  const cur = toff < 0 ? Math.round(nowMin() / 15) * 15 : toff, step = e.shiftKey ? 60 : 15;
+  if (e.key === "ArrowRight") toff = Math.min(SPAN - 15, cur + step);
+  else if (e.key === "ArrowLeft") toff = Math.max(0, cur - step);
+  else if (e.key === "Home") toff = 0;
+  else if (e.key === "End") toff = SPAN - 15;
+  else if (e.key === "n" || e.key === "N") toff = -1;
+  else return;
+  e.preventDefault(); updTime();
+});
+function setupSlider() { buildRuler(); updTime(); }
 function updTime() {
   const t = tNow(), k = kyiv(t), cur = Math.round((t - todayStart()) / 60000);
-  $("slider").value = cur;
   $("tl").textContent = (toff < 0 ? "Зараз, " : "") + `${WD[k.wd] || k.wd} ${hm(k.min)}` + (toff >= 0 && cur >= 1440 ? " (завтра)" : "");
   $("tl").className = toff < 0 ? "" : "future";
   $("now").style.visibility = toff < 0 ? "hidden" : "visible";
-  if (sel >= 0) showCard();
+  if (sel >= 0 && M) showCard();
+  updRuler();
   redraw();
 }
-$("slider").oninput = (e) => { toff = +e.target.value; updTime(); };
 $("now").onclick = () => { toff = -1; updTime(); };
+
+// ---------- cities ----------
+async function showCity(id) {
+  if (!CITIES.some((c) => c.id === id)) id = "lviv";
+  city = id; $("city").value = id; setInfo();
+  document.title = `Світло ${CITIES.find((c) => c.id === id).name} — мапа: де є світло`;
+  $("loading").style.display = ""; $("loading").textContent = "Завантажую мапу…";
+  $("card").style.display = "none";
+  try {
+    await loadMap(id);
+    $("loading").style.display = "none"; $("scale").hidden = false;
+    fitAll(); if (id === "lviv") view.s *= 2.6;
+    resize(); updTime();
+  } catch (e) { $("loading").textContent = "Не вдалося завантажити мапу: " + e.message; }
+}
+$("city").onchange = (e) => { location.hash = e.target.value === "lviv" ? "" : e.target.value; showCity(e.target.value); };
+window.addEventListener("hashchange", () => { const id = location.hash.slice(1) || "lviv"; if (id !== city) showCity(id); });
 
 // ---------- start ----------
 window.addEventListener("resize", resize);
 (async () => {
   try {
-    await Promise.all([loadMap(), loadSched()]);
-    $("loading").remove(); $("scale").hidden = false; fitAll(); view.s *= 2.6; resize(); updTime();
-  } catch (e) { $("loading").textContent = "Не вдалося завантажити дані: " + e.message; }
+    const cs = await (await fetch("/cities.json")).json();
+    if (Array.isArray(cs) && cs.length) CITIES = cs;
+  } catch (e) { /* Lviv only */ }
+  $("city").innerHTML = "";
+  for (const c of CITIES) { const o = document.createElement("option"); o.value = c.id; o.textContent = c.name; $("city").append(o); }
+  try { await loadSched(); } catch (e) { /* the map still shows */ }
+  await showCity(location.hash.slice(1) || "lviv");
   setInterval(() => { if (toff < 0) updTime(); }, 30000);
-  setInterval(() => loadSched().catch(() => {}), 5 * 60000);
+  setInterval(() => loadSched().then(redraw).catch(() => {}), 5 * 60000);
 })();
 </script>
 </body>
