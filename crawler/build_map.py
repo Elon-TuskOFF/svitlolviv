@@ -113,7 +113,7 @@ def street_match(loe_streets, osm_names):
     for n in osm_names:
         otyp, ts, _ = parse(n)
         best = None
-        for sid in {x for t in ts for x in by_tok.get(t, [])}:
+        for sid in sorted({x for t in ts for x in by_tok.get(t, [])}, key=lambda s: (len(s), s)):   # stable ties
             ltyp, m, ini = loe_p[sid]
             if not m or not m <= ts: continue
             rest = ts - m

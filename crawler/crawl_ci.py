@@ -269,7 +269,7 @@ def main():
         info = build_map.main(c)
         out = build_map.OUT
         admin("PUT", k["bin"], gzip.compress(open(os.path.join(out, "map.bin"), "rb").read(), 9))
-        admin("PUT", k["addr"], open(os.path.join(out, "addr.txt"), "rb").read())
+        admin("PUT", k["addr"], open(os.path.join(out, "addr.txt"), "rb").read() or b"\n")   # KV refuses empty values
         admin("PUT", k["ver"], open(os.path.join(out, "map.ver"), "rb").read())     # last: clients see it only now
         index[c["id"]] = {"id": c["id"], "name": c["name"], "source": c.get("source", "loe"),
                           "loe_city": c.get("loe_city"), **info}
