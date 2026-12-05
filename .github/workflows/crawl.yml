@@ -27,18 +27,27 @@ jobs:
       - id: week
         run: |
           echo "w=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
-          echo "until=$(( $(date +%s) + 51 * 60 ))" >> "$GITHUB_OUTPUT"   # crawl ends by then; build + upload after
+          echo "until=$(( $(date +%s) + 48 * 60 ))" >> "$GITHUB_OUTPUT"   # crawl ends by then; build + upload after
+      # OpenStreetMap data: this week's cache; files a city lacks come from the osm-data release (seconds); the
+      # first run of a week refreshes files older than 7 days from Overpass, capped and allowed to fail, so a slow
+      # Overpass server never blocks the crawl
       - id: osm
         uses: actions/cache@v4
         with:
           path: crawler/data/*/osm-*.json
-          key: osm3-${{ steps.week.outputs.w }}-${{ hashFiles('crawler/cities.json') }}
-          restore-keys: osm3-
-      - name: Building outlines from OpenStreetMap (fresh once a week)
+          key: osm4-${{ hashFiles('crawler/cities.json') }}-${{ steps.week.outputs.w }}
+          restore-keys: osm4-${{ hashFiles('crawler/cities.json') }}-
+      - name: OpenStreetMap data missing from the cache, from the osm-data release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download osm-data --repo "$GITHUB_REPOSITORY" --pattern osm-data.tar.gz --dir /tmp || exit 0
+          tar -xzf /tmp/osm-data.tar.gz -C crawler/data --skip-old-files
+      - name: OpenStreetMap data older than a week, from Overpass (first run of the week)
         if: steps.osm.outputs.cache-hit != 'true'
-        run: python3 -I crawler/fetch_osm.py --force
-      - name: Building outlines missing for any city
-        run: python3 -I crawler/fetch_osm.py
+        timeout-minutes: 15
+        continue-on-error: true
+        run: python3 -I crawler/fetch_osm.py --max-age-days 7
       - name: Crawl + rebuild + upload
         id: crawl
         env:

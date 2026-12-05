@@ -3,7 +3,8 @@
 relations of each city in cities.json from OpenStreetMap via Overpass -> data/<city>/osm-buildings.json,
 osm-addr.json, osm-streetrel.json.
 
-  fetch_osm.py [--force] [city ...]     (no city: all of them; existing files are kept unless --force)
+  fetch_osm.py [--force] [--max-age-days N] [city ...]
+      no city: all of them; existing files are kept unless --force, or older than N days
 
 A city is either an Overpass area expression ("osm") or an OSM boundary relation id ("osm_rel"). A big city can
 set "tiles": [rows, cols] and "bbox": [south, west, north, east]: its buildings are then fetched tile by tile
@@ -69,11 +70,13 @@ def fetch_tiled(city, d, out):
     print(city["id"], "osm-buildings.json merged from tiles:", len(elements), "elements", flush=True)
     return True
 
-def fetch(city, force=False):
+def fetch(city, force=False, max_age_days=None):
     d = os.path.join(HERE, "data", city["id"]); os.makedirs(d, exist_ok=True)
     for name, q in queries(city).items():
         out = os.path.join(d, name)
-        if os.path.exists(out) and not force: print(city["id"], "have", name); continue
+        fresh = max_age_days is None or time.time() - os.path.getmtime(out) < max_age_days * 86400 if os.path.exists(out) else False
+        if fresh and not force: print(city["id"], "have", name); continue
+        # (a failed download leaves the old file in place)
         if name == "osm-buildings.json" and city.get("tiles"):
             if force:
                 for f in os.listdir(os.path.join(d, "tiles")) if os.path.isdir(os.path.join(d, "tiles")) else []:
@@ -86,6 +89,7 @@ def fetch(city, force=False):
 
 if __name__ == "__main__":
     force = "--force" in sys.argv
-    want = [a for a in sys.argv[1:] if not a.startswith("--")]
+    age = float(sys.argv[sys.argv.index("--max-age-days") + 1]) if "--max-age-days" in sys.argv else None
+    want = [a for a in sys.argv[1:] if not a.startswith("--") and a != str(age) and not a.replace(".", "").isdigit()]
     for c in CITIES:
-        if not want or c["id"] in want: fetch(c, force)
+        if not want or c["id"] in want: fetch(c, force, age)
