@@ -84,6 +84,7 @@ def clean(name):
     s = name.lower().replace("ё", "е").replace("ґ", "г")
     s = re.sub(r"['’ʼ`]", "", s)
     s = re.sub(r"[«»\"()]", " ", s)
+    s = re.sub(r"\.(?=[^\W\d_])", ". ", s)       # "А.Шептицького" (Sokal's style) -> "а. шептицького"
     return s
 def parse(name):
     """-> (type, main token set, initials list)   'Тарнавського М. ген.' -> ('вул', {'тарнавського'}, ['м'])"""

@@ -11,7 +11,6 @@
   {"id": "stebnyk", "name": "Стебник", "loe_city": 91, "osm_rel": 2122761},
   {"id": "brody", "name": "Броди", "loe_city": 1, "osm_rel": 7283582},
   {"id": "sokal", "name": "Сокаль", "loe_city": 110, "osm_rel": 8134443},
-  {"id": "novyi-rozdil", "name": "Новий Розділ", "loe_city": 1424, "osm_rel": 7986130},
   {"id": "horodok", "name": "Городок", "loe_city": 220, "osm_rel": 8014864},
   {"id": "vynnyky", "name": "Винники", "loe_city": 1176, "osm_rel": 2108756},
   {"id": "kyiv", "name": "Київ", "source": "yasno", "yasno_region": 25, "yasno_dso": 902, "unit_mm": 1000,
