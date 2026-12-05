@@ -42,6 +42,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release download osm-data --repo "$GITHUB_REPOSITORY" --pattern osm-data.tar.gz --dir /tmp || exit 0
+          mkdir -p crawler/data          # git-ignored: absent in a fresh checkout without a cache
           tar -xzf /tmp/osm-data.tar.gz -C crawler/data --skip-old-files
       - name: OpenStreetMap data older than a week, from Overpass (first run of the week)
         if: steps.osm.outputs.cache-hit != 'true'
