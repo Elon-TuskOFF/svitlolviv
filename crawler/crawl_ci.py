@@ -28,6 +28,8 @@ YUA = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) svitlolviv.org-map", "Acce
 MINUTES = float(sys.argv[sys.argv.index("--minutes") + 1]) if "--minutes" in sys.argv else 20
 UNTIL = float(sys.argv[sys.argv.index("--until") + 1]) if "--until" in sys.argv else 0   # unix time: hard end
 REFRESH_DAYS = 30                     # after the first pass, re-check streets older than this
+SAVE_EVERY = 100                      # streets between progress saves (each save = 1-2 KV writes; free tier 1000/day)
+UPLOAD_EVERY = 3 * 3600               # during a first pass, re-upload a city's map at most this often
 lock = threading.Lock()               # build_map's module globals are shared: one configure() at a time
 
 def log(*a):
@@ -116,7 +118,7 @@ def crawl_loe(cities, state, t_end, rep):
         if res.get(str(s["id"]), {}).get("b") != b: rep["changed"][c["id"]] += 1
         res[str(s["id"])] = {"name": s["name"], "b": b, "t": int(time.time())}
         dirty.add(c["id"]); queue.pop(0); rep["fetched"] += 1
-        if rep["fetched"] % 25 == 0:
+        if rep["fetched"] % SAVE_EVERY == 0:
             for cid in sorted(dirty): save_merged(state_key(build_map.city_cfg(cid)), state[cid])
             dirty.clear(); log(f"LOE: {rep['fetched']} streets fetched, {len(queue)} left, state saved")
         pause = max(5.0, pause * 0.98)
@@ -216,7 +218,7 @@ def crawl_yasno(c, state, t_end, rep):
                 st["b"][value] = new
             st["t"] = int(time.time()); dirty = True; done += 1
             if changed: rep["changed"][c["id"]] += 1
-            if done % 25 == 0:
+            if done % SAVE_EVERY == 0:
                 save(); dirty = False
                 log(f"{c['id']}: {done} streets, {y.n} YASNO requests, {len(queue)} left, state saved")
     except RuntimeError as e:
@@ -259,12 +261,17 @@ def main():
     if os.environ.get("GITHUB_OUTPUT"):            # chain the next run only while it makes progress
         with open(os.environ["GITHUB_OUTPUT"], "a") as f: f.write(f"more={'true' if left and fetched else 'false'}\n")
 
-    # rebuild + upload the cities that changed, and any city whose map was never uploaded
+    # rebuild + upload the cities whose crawl data is newer than their map (or that have no map yet). While a first
+    # pass is still running (more runs follow), a city's map is re-uploaded at most every UPLOAD_EVERY: each upload
+    # costs 4 KV writes and the free tier allows 1000 a day. The run that finishes the pass uploads whatever is left.
     raw = admin("GET", "cities.json")
     index = {e["id"]: e for e in json.loads(raw)} if raw else {}
     for c in cities:
         k = map_keys(c)
-        if not changed[c["id"]] and c["id"] in index and admin("GET", k["ver"]): continue
+        e = index.get(c["id"])
+        newest = max((v.get("t", 0) for v in state[c["id"]].values() if isinstance(v, dict)), default=0)
+        if e and newest <= e.get("version", 0): continue               # map already has all crawled data
+        if e and left and time.time() - e.get("version", 0) < UPLOAD_EVERY: continue
         json.dump(state[c["id"]], open(os.path.join(HERE, "data", c["id"], "loe-groups.json"), "w"), ensure_ascii=False)
         info = build_map.main(c)
         out = build_map.OUT
