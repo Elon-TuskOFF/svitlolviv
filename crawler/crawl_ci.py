@@ -27,6 +27,7 @@ UA = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64)", "Accept": "application/ld
 YUA = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) svitlolviv.org-map", "Accept": "application/json"}
 MINUTES = float(sys.argv[sys.argv.index("--minutes") + 1]) if "--minutes" in sys.argv else 20
 UNTIL = float(sys.argv[sys.argv.index("--until") + 1]) if "--until" in sys.argv else 0   # unix time: hard end
+ONLY = set(sys.argv[sys.argv.index("--only") + 1].split(",")) if "--only" in sys.argv else None   # e.g. a local run for one city
 REFRESH_DAYS = 30                     # after the first pass, re-check streets older than this
 SAVE_EVERY = 100                      # streets between progress saves (each save = 1-2 KV writes; free tier 1000/day)
 UPLOAD_EVERY = 3 * 3600               # during a first pass, re-upload a city's map at most this often
@@ -228,19 +229,135 @@ def crawl_yasno(c, state, t_end, rep):
     rep["left"] += sum(1 for q in queue if q[0] == "new"); rep["blocked"] += y.blocked
     log(f"{c['id']} done: {done} streets, {y.n} YASNO requests, never-fetched left {sum(1 for q in queue if q[0] == 'new')}")
 
+# ---------------- Prykarpattyaoblenergo (Ivano-Frankivsk) ----------------
+OEIF = "https://be-svitlo.oe.if.ua"
+OUA = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) svitlolviv.org-map", "Accept": "application/json",
+       "Content-Type": "application/json", "Origin": "https://svitlo.oe.if.ua"}
+
+class OeIf:
+    """their outage site's address search: "<city>,<street>,<house>" -> queues (1.1 .. 6.2)"""
+    def __init__(self, c):
+        self.city, self.pause, self.blocked, self.n = c["oe_city"], 1.0, 0, 0
+    def search(self, street, house):
+        """{queue: 1, ..} (several when the address spans queues: HTTP 300), {"none": 1} (address known, not in the
+        hourly schedule), or None (address not found)"""
+        body = json.dumps({"accountNumber": "", "userSearchChoice": "pob", "address": f"{self.city},{street},{house}"}).encode()
+        for attempt in range(6):
+            time.sleep(self.pause)
+            try:
+                self.n += 1
+                req = urllib.request.Request(f"{OEIF}/schedule-by-search", data=body, headers=OUA, method="POST")
+                with urllib.request.urlopen(req, timeout=60) as r: d = json.loads(r.read())
+                self.pause = max(1.0, self.pause * 0.97)
+                cur = d.get("current") or {}
+                if cur.get("hasQueue") == "yes" and cur.get("queue"): return {f"{cur['queue']}.{cur.get('subQueue') or 1}": 1}
+                return {"none": 1}
+            except urllib.error.HTTPError as e:
+                try: d = json.loads(e.read())
+                except Exception: d = {}
+                e.close()
+                if e.code == 404: return None
+                if e.code == 300:                      # "may fall under several queues"
+                    qs = (d.get("current") or {}).get("possibleQueues") or []
+                    return {q: 1 for q in qs} or None
+                if e.code in (429, 502, 503):
+                    self.blocked += 1; self.pause = min(20.0, self.pause + 1.0)
+                    log(f"OE IF HTTP {e.code} (#{self.blocked}), waiting {60 * (attempt + 1)} s, pace {self.pause:.1f} s")
+                    time.sleep(60 * (attempt + 1)); continue
+                if e.code == 403: raise RuntimeError("OE IF HTTP 403 - blocked")
+                log(f"OE IF HTTP {e.code} for {street}, {house}"); return None
+            except Exception as e:
+                log(f"OE IF {street}, {house}: {e}"); time.sleep(10)
+        raise RuntimeError("OE IF keeps refusing")
+
+def street_variants(osm_name):
+    """how their address search may spell an OSM street: "вулиця Тараса Шевченка" -> "Тараса Шевченка",
+    "Шевченка" (their usual style: "Коновальця", "Бандери"), "Тараса Шевченка", "Шевченка Тараса"; type words dropped"""
+    w = [x for x in osm_name.split() if x.lower().rstrip(".") not in build_map.TYPES]
+    out = [w[-1], " ".join(w), " ".join([w[-1]] + w[:-1])] if w else []   # their own style: surname only
+    return [v for i, v in enumerate(out) if v and v not in out[:i]]
+
+def crawl_oeif(c, state, t_end, rep):
+    """per OSM street: the spelling their search knows (found once, on the first houses), then every numbered
+    building's queue. State is keyed by the OSM street name, so the map builder matches it directly."""
+    res, meta_key = state[c["id"]], "state/%s-meta.json.gz" % c["id"]
+    meta = load_kv(meta_key)
+    resolved = meta.setdefault("resolved", {})     # OSM street name -> [their spelling or None, time]
+    nohouse = meta.setdefault("nohouse", {})       # "<OSM street>|<house>" -> time: their search doesn't know it
+    names = osm_streets(c)
+    natural = lambda h: (int(re.match(r"\d*", h).group(0) or 0), h)
+    todo, old = [], []
+    for n, houses in names.items():
+        r, st = resolved.get(n), res.get(n)
+        if r is None: todo.append((len(houses), n))
+        elif r[0] is not None:
+            if not st or time.time() - st.get("t", 0) > REFRESH_DAYS * 86400: old.append((st.get("t", 0) if st else 0, n))
+            elif set(houses) - set(st["b"]) - {k.split("|", 1)[1] for k in nohouse if k.startswith(n + "|")}:
+                todo.append((len(houses), n))
+    todo.sort(reverse=True); old.sort()
+    queue = [("new", n) for _, n in todo] + [("old", n) for _, n in old]
+    log(f"{c['id']}: {len(names)} OSM streets with numbered buildings, {len(todo)} to fetch, {len(old)} to refresh")
+    o, done, dirty = OeIf(c), 0, False
+    def lookup(spell, h):                          # the house as OSM writes it, then lower-case ("15А" -> "15а")
+        g = o.search(spell, h)
+        if g is None and h.lower() != h: g = o.search(spell, h.lower())
+        return g
+    def save():
+        save_merged(state_key(c), res)
+        save_merged(meta_key, meta, stamp=lambda v: 0)
+    try:
+        while queue and time.time() < t_end - 60:
+            kind, n = queue.pop(0)
+            houses = sorted(names[n], key=natural)
+            r = resolved.get(n)
+            changed = False
+            if r is None or kind == "old" and r[0] is None:
+                spell = None
+                for v in street_variants(n):
+                    for h in houses[:3]:
+                        g = lookup(v, h)
+                        if g is not None:
+                            spell = v; changed = True
+                            res.setdefault(n, {"name": n, "b": {}, "t": 0})["b"][h] = g; break
+                    if spell: break
+                r = resolved[n] = [spell, int(time.time())]
+            if r[0] is not None:
+                st = res.setdefault(n, {"name": n, "b": {}, "t": 0})
+                for h in houses:
+                    if time.time() > t_end - 60: break
+                    if kind == "new" and (h in st["b"] or f"{n}|{h}" in nohouse): continue
+                    g = lookup(r[0], h)
+                    if g is None: nohouse[f"{n}|{h}"] = int(time.time()); continue
+                    if st["b"].get(h) != g: changed = True
+                    st["b"][h] = g
+                st["t"] = int(time.time())
+            dirty = True; done += 1
+            if changed: rep["changed"][c["id"]] += 1
+            if done % SAVE_EVERY == 0:
+                save(); dirty = False
+                log(f"{c['id']}: {done} streets, {o.n} requests, {len(queue)} left, state saved")
+    except RuntimeError as e:
+        log(f"{c['id']}: stopped: {e}")
+    if dirty: save()
+    rep["fetched"] += done
+    left = sum(1 for q in queue if q[0] == "new")
+    rep["left"] += left; rep["blocked"] += o.blocked
+    log(f"{c['id']} done: {done} streets, {o.n} requests, never-fetched left {left}")
+
 # ---------------- main ----------------
 def main():
     t_end = time.time() + MINUTES * 60
     if UNTIL: t_end = min(t_end, UNTIL)                # the job's own time limit (OSM downloads may eat some)
     cities = [c for c in build_map.CITIES
-              if os.path.exists(os.path.join(HERE, "data", c["id"], "osm-buildings.json"))]
+              if os.path.exists(os.path.join(HERE, "data", c["id"], "osm-buildings.json")) and (not ONLY or c["id"] in ONLY)]
     skipped = [c["id"] for c in build_map.CITIES if c not in cities]
     if skipped: log("no OpenStreetMap data, skipped this run:", ", ".join(skipped))
     state = {c["id"]: load_kv(state_key(c)) for c in cities}
-    rep = {s: {"fetched": 0, "left": 0, "blocked": 0, "changed": Counter()} for s in ("loe", "yasno")}
+    rep = {s: {"fetched": 0, "left": 0, "blocked": 0, "changed": Counter()} for s in ("loe", "yasno", "oeif")}
 
     loe = [c for c in cities if c.get("source", "loe") == "loe"]
     yas = [c for c in cities if c.get("source") == "yasno"]
+    oe = [c for c in cities if c.get("source") == "oeif"]
     def guarded(fn, *a):                           # a crashing source must not hide: log it, keep the other going
         try: fn(*a)
         except Exception: log("crawler thread failed:\n" + traceback.format_exc())
@@ -249,14 +366,18 @@ def main():
     threads = []
     if loe: threads.append(threading.Thread(target=guarded, args=(crawl_loe, loe, state, t_end, rep["loe"])))
     if yas: threads.append(threading.Thread(target=guarded, args=(yasno_all,)))
+    def oeif_all():
+        for c in oe: crawl_oeif(c, state, t_end, rep["oeif"])
+    if oe: threads.append(threading.Thread(target=guarded, args=(oeif_all,)))
     for t in threads: t.start()
     for t in threads: t.join()
 
-    changed = rep["loe"]["changed"] + rep["yasno"]["changed"]
-    fetched = rep["loe"]["fetched"] + rep["yasno"]["fetched"]
-    left = rep["loe"]["left"] + rep["yasno"]["left"]
+    changed = rep["loe"]["changed"] + rep["yasno"]["changed"] + rep["oeif"]["changed"]
+    fetched = sum(r["fetched"] for r in rep.values())
+    left = sum(r["left"] for r in rep.values())
     print(f"::notice::LOE {rep['loe']['fetched']} streets (left {rep['loe']['left']}, 429s {rep['loe']['blocked']}); "
           f"YASNO {rep['yasno']['fetched']} streets (left {rep['yasno']['left']}, refusals {rep['yasno']['blocked']}); "
+          f"OE IF {rep['oeif']['fetched']} streets (left {rep['oeif']['left']}, refusals {rep['oeif']['blocked']}); "
           f"changed per city {dict(changed)}")
     if os.environ.get("GITHUB_OUTPUT"):            # chain the next run only while it makes progress
         with open(os.environ["GITHUB_OUTPUT"], "a") as f: f.write(f"more={'true' if left and fetched else 'false'}\n")
@@ -285,7 +406,7 @@ def main():
     lst = [index[i] for i in order if i in index]
     if raw is None or json.dumps(lst, sort_keys=True) != json.dumps(json.loads(raw), sort_keys=True):
         admin("PUT", "cities.json", json.dumps(lst, ensure_ascii=False).encode())
-    return 0 if fetched or not (rep["loe"]["blocked"] or rep["yasno"]["blocked"]) else 2
+    return 0 if fetched or not any(r["blocked"] for r in rep.values()) else 2
 
 if __name__ == "__main__":
     sys.exit(main())

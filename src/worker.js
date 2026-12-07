@@ -8,7 +8,8 @@
 //   GET /m/<city>.bin        a city's buildings (LVM2 format, see build_map.py), gzip
 //   GET /m/<city>.ver        its version          GET /m/<city>.addr.txt  address -> building index
 //   GET /map.bin /map.ver /addr.txt   Lviv's map under its original names (the e15 phone reads these)
-//   GET /sched.txt           schedule for the whole oblast + emergency outages ("acc" Lviv, "acc@<city>" others)
+//   GET /sched.txt           Lviv oblast schedule + emergency outages ("acc" Lviv, "acc@<city>"), and "@kyiv ..."
+//                            (YASNO) and "@ivano-frankivsk ..." (Prykarpattyaoblenergo) schedule lines
 //   GET /status              JSON health                 everything else: the web page (public/)
 
 const LOE = "https://api.loe.lviv.ua/api";
@@ -87,6 +88,33 @@ async function yasnoLines() {
   return out;
 }
 
+// Ivano-Frankivsk (Prykarpattyaoblenergo): queues 1.1 .. 6.2, one request per queue, so every 15 minutes
+async function oeifLines() {
+  const id = "ivano-frankivsk", days = new Map();
+  let info = "";
+  for (const q of GROUPS) {
+    const r = await fetch(`https://be-svitlo.oe.if.ua/schedule-by-queue?queue=${q}`,
+      { headers: { "User-Agent": HDR["User-Agent"], Accept: "application/json", Origin: "https://svitlo.oe.if.ua" } });
+    if (!r.ok) throw new Error(`OE IF queue ${q}: HTTP ${r.status}`);
+    for (const d of await r.json()) {
+      const [dd, mm, yy] = (d.eventDate || "").split(".");
+      if (!yy) continue;
+      const key = `${yy}-${mm}-${dd}`;
+      if (!days.has(key)) days.set(key, new Map());
+      days.get(key).set(q, (d.queues?.[q] || []).filter((s) => s.status === 1 && s.from && s.to)
+        .map((s) => { const a = mins(s.from), b = mins(s.to); return ` ${a}-${b <= a ? 1440 : b}`; }).join(""));
+      const ap = (d.scheduleApprovedSince || "").match(/(\d\d\.\d\d\.\d{4}) (\d\d:\d\d)/);
+      if (ap && key >= (info.k || "")) info = { k: key, t: `${ap[2]} ${ap[1]}` };
+    }
+  }
+  const out = info.t ? [`@${id} info ${info.t}`] : [];
+  for (const [day, qs] of [...days].sort()) {
+    out.push(`@${id} day ${day}`);
+    for (const q of GROUPS) out.push(`@${id} g ${q}${qs.get(q) || ""}`);
+  }
+  return out;
+}
+
 // emergency outages in every Lvivoblenergo city on the map -> sched.txt lines ("acc <until> <idx...>" for Lviv,
 // "acc@<id> ..." the other towns)
 async function accidents(env) {
@@ -140,8 +168,14 @@ async function refresh(env) {
   const old = (await env.SVITLO.get("sched.txt")) || "";
   let acc = old.split("\n").filter((l) => /^acc[ @]/.test(l));   // keep the last ones if the request fails
   try { acc = await accidents(env); } catch (e) { /* emergency list unavailable */ }
-  let other = old.split("\n").filter((l) => l.startsWith("@"));    // other regions' schedules (Kyiv)
-  try { other = await yasnoLines(); } catch (e) { /* YASNO unavailable: keep the previous lines */ }
+  // other regions' schedules; each keeps its previous lines if its source fails
+  const prev = (id) => old.split("\n").filter((l) => l.startsWith(`@${id} `));
+  let kyiv = prev("kyiv"), ifr = prev("ivano-frankivsk");
+  try { kyiv = await yasnoLines(); } catch (e) { /* YASNO unavailable */ }
+  if (Math.floor(Date.now() / 60000) % 15 < 5 || !ifr.length) {      // the cron runs every 5 min: IF every 15
+    try { ifr = await oeifLines(); } catch (e) { /* Prykarpattyaoblenergo unavailable */ }
+  }
+  const other = [...kyiv, ...ifr];
 
   const ver = ((await env.SVITLO.get("map.ver")) || "0").trim();
   const lines = [`map ${ver}`, `info ${days[days.length - 1].info}`];

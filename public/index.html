@@ -24,6 +24,8 @@
   .zoom button { width: 44px; height: 44px; border-radius: 12px; border: 0; background: rgba(22,22,22,.9);
     color: var(--txt); font-size: 22px; cursor: pointer; }
   .zoom button.small { font-size: 12px; height: 32px; color: var(--dim); }
+  .zoom button.small.on { background: #ffa348; color: #000; }
+  .credit { margin-top: 4px; font-size: 12px; color: var(--dim); }
   #card { position: absolute; left: 12px; right: 12px; top: 12px; max-width: 520px; background: rgba(22,22,22,.96);
     border-radius: 16px; padding: 14px 44px 14px 16px; display: none; }
   #card .addr { font-size: 17px; font-weight: 600; }
@@ -74,7 +76,8 @@
     <div id="loading">Завантажую мапу…</div>
     <div class="scale" id="scale" hidden><span></span><i></i></div>
     <div class="zoom"><button id="zin" aria-label="Наблизити">+</button><button id="zout" aria-label="Віддалити">−</button>
-      <button id="zall" class="small">усе</button></div>
+      <button id="zall" class="small">усе</button>
+      <button id="reg" class="small on" title="Райони черг і груп, коли мапа віддалена">черги</button></div>
     <div id="card"><button class="x" aria-label="Закрити">×</button><div class="addr"></div><div class="st"></div><div class="sub"></div></div>
   </div>
   <footer>
@@ -88,10 +91,13 @@
         <div class="track"></div><div class="ivs" id="ivs"></div><div class="ticks" id="ticks"></div>
         <div class="nowmk" id="nowmk"></div><div class="thumb" id="thumb"></div></div>
       <button id="now">Зараз</button></div>
-    <div class="about">Неофіційний сервіс. Графіки й черги — з сайтів <a href="https://poweron.loe.lviv.ua" rel="noopener">Львівобленерго</a>
-      і <a href="https://yasno.ua" rel="noopener">YASNO</a> (ДТЕК Київські електромережі),
+    <div class="about">Неофіційний сервіс. Графіки й черги — з сайтів <a href="https://poweron.loe.lviv.ua" rel="noopener">Львівобленерго</a>,
+      <a href="https://yasno.ua" rel="noopener">YASNO</a> (ДТЕК Київські електромережі)
+      і <a href="https://svitlo.oe.if.ua" rel="noopener">Прикарпаттяобленерго</a>,
       будинки © <a href="https://www.openstreetmap.org/copyright" rel="noopener">учасники OpenStreetMap</a> (ODbL).
-      Адреси зіставлено автоматично — свою чергу перевіряйте на офіційному сайті. Сірі будинки — без адреси в OpenStreetMap.</div>
+      Адреси зіставлено автоматично — свою чергу перевіряйте на офіційному сайті. Сірі будинки — без адреси в OpenStreetMap.
+      Віддалена мапа показує райони черг: колір — черга (група), темний — зараз без світла.</div>
+    <div class="credit">Made by Elon Tusk, a student at Lviv Polytechnic</div>
   </footer>
 </div>
 <script>
@@ -104,18 +110,19 @@ let M = null;                     // map of the shown city: {nb, b: [{p: Path2D,
 let S = { days: [], info: "", acc: {}, reg: {} };   // Lvivoblenergo schedule, emergencies per city, other regions
 // the shown city's outage groups (map byte g = 1 + index), "not in the schedule" byte (0 = none), schedule
 const CUR = () => CITIES.find((c) => c.id === city) || {};
-const isYasno = () => CUR().source === "yasno";
+const src = () => CUR().source || "loe";              // loe: Lvivoblenergo, yasno: DTEK Kyiv, oeif: Prykarpattya
+const WHO = { loe: "Львівобленерго", yasno: "ДТЕК (YASNO)", oeif: "Прикарпаттяобленерго" };
 const cityGroups = () => CUR().groups || GROUPS;
 const cityNotin = () => (CUR().notin !== undefined ? CUR().notin : NOTIN);
-const cityDays = () => (isYasno() ? (S.reg[city] || {}).days || [] : S.days);
+const cityDays = () => (src() === "loe" ? S.days : (S.reg[city] || {}).days || []);
 const groupName = (g) => { const L = cityGroups(); return g >= 1 && g <= L.length ? L[g - 1] : ""; };
-const groupWord = () => (isYasno() ? "Група" : "Черга");
+const groupWord = () => (src() === "yasno" ? "Група" : "Черга");
 function setInfo() {
-  const info = isYasno() ? (S.reg[city] || {}).info : S.info, who = isYasno() ? "ДТЕК (YASNO)" : "Львівобленерго";
+  const info = src() === "loe" ? S.info : (S.reg[city] || {}).info, who = WHO[src()] || "";
   $("info").textContent = info ? `${who}, станом на ${info}` : "";
 }
 let toff = -1;                    // -1 = now, else minutes since today 00:00 (Kyiv)
-let view = { cx: 0, cy: 0, s: 0 }, sel = -1, dpr = 1;
+let view = { cx: 0, cy: 0, s: 0 }, sel = -1, selG = 0, regOn = true, dpr = 1;   // selG: tapped group area
 
 // ---------- time in Kyiv ----------
 const fmt = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Kyiv", year: "numeric", month: "2-digit", day: "2-digit",
@@ -158,7 +165,8 @@ async function loadMap(id) {
     cell.i.push(i);
   }
   M = { nb, b, bbox: { minx, miny, maxx, maxy }, grid, unit };
-  st = new Int8Array(nb); stMinute = -1; ep++; bmpDirty = true; sel = -1;
+  M.reg = buildRegions(grid, b, ((c && c.groups) || GROUPS).length);
+  st = new Int8Array(nb); stMinute = -1; ep++; bmpDirty = true; sel = -1; selG = 0;
 }
 async function loadSched() {
   const t = await (await fetch("/sched.txt", { cache: "no-cache" })).text();
@@ -273,7 +281,11 @@ function draw() {
       ctx.strokeStyle = "#6a6a6a"; for (const P of cells) { ctx.stroke(P[1]); ctx.stroke(P[2]); }
     }
   }
-  if (sel >= 0) { ctx.setTransform(s, 0, 0, s, ox, oy); ctx.lineWidth = 3 / s; ctx.strokeStyle = "#ffa348"; ctx.stroke(M.b[sel].p); }
+  const ra = regAlpha();
+  if (ra > 0) drawRegions(ra, s, ox, oy, W, H);
+  if (selG && ra < 0.5) { selG = 0; showCard(); }   // zoomed in to houses: the area card goes
+  if (sel >= 0 && ra < 1) { ctx.setTransform(s, 0, 0, s, ox, oy); ctx.lineWidth = 3 / s; ctx.strokeStyle = "#ffa348"; ctx.stroke(M.b[sel].p); }
+  $("reg").classList.toggle("on", regOn);
   const mpp = M.unit / view.s, nice = [10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000];
   let L = 10; for (const n of nice) if (n / mpp <= 140) L = n;
   $("scale").firstChild.textContent = L >= 1000 ? `${L / 1000} км` : `${L} м`;
@@ -297,26 +309,111 @@ function fitAll() {
   view = { cx: (minx + maxx) / 2, cy: (miny + maxy) / 2, s: fitScale() };
 }
 
+// ---------- group areas (zoomed out) ----------
+// Every 200 m cell takes the most common outage group of its houses; touching cells of one group form an area,
+// labelled once near its middle. Areas are coloured by group, dark while that group is off.
+function buildRegions(grid, b, L) {
+  const dg = new Map();
+  for (const [k, c] of grid) {
+    const n = new Map(); let best = 0, bc = 0;
+    for (const i of c.i) {
+      const g = b[i].g; if (g < 1 || g > L) continue;
+      const v = (n.get(g) || 0) + 1; n.set(g, v); if (v > bc) { bc = v; best = g; }
+    }
+    if (best) dg.set(k, best);
+  }
+  const fill = new Map(), edge = new Path2D(), labels = [], seen = new Set();
+  const at = (x, y) => dg.get(x + "," + y) || 0;
+  const line = (x0, y0, x1, y1) => { edge.moveTo(x0 * G, -y0 * G); edge.lineTo(x1 * G, -y1 * G); };
+  for (const [k, g] of dg) {
+    const [x, y] = k.split(",").map(Number);
+    if (!fill.has(g)) fill.set(g, new Path2D());
+    fill.get(g).rect(x * G, -(y + 1) * G, G, G);
+    if (at(x + 1, y) !== g) line(x + 1, y, x + 1, y + 1);
+    if (at(x - 1, y) !== g) line(x, y, x, y + 1);
+    if (at(x, y + 1) !== g) line(x, y + 1, x + 1, y + 1);
+    if (at(x, y - 1) !== g) line(x, y, x + 1, y);
+    if (seen.has(k)) continue;
+    const cells = [[x, y]]; seen.add(k);
+    for (let j = 0; j < cells.length; j++) {
+      const [cx, cy] = cells[j];
+      for (const [nx, ny] of [[cx + 1, cy], [cx - 1, cy], [cx, cy + 1], [cx, cy - 1]]) {
+        const nk = nx + "," + ny;
+        if (!seen.has(nk) && dg.get(nk) === g) { seen.add(nk); cells.push([nx, ny]); }
+      }
+    }
+    let mx = 0, my = 0; for (const [cx, cy] of cells) { mx += cx; my += cy; }
+    mx /= cells.length; my /= cells.length;
+    let lc = cells[0], ld = Infinity;
+    for (const c of cells) { const d = (c[0] - mx) ** 2 + (c[1] - my) ** 2; if (d < ld) { ld = d; lc = c; } }
+    labels.push({ g, n: cells.length, x: (lc[0] + 0.5) * G, y: (lc[1] + 0.5) * G });
+  }
+  labels.sort((p, q) => q.n - p.n);
+  return { dg, fill, edge, labels };
+}
+const regAlpha = () => (regOn && M ? Math.min(1, Math.max(0, (0.25 - view.s / M.unit) / 0.1)) : 0);
+function regColor(g, s) {                          // s: 1 power, 0 off, -1 no schedule yet
+  const [a, b] = (groupName(g) || "1.1").split(".").map(Number);
+  const h = Math.round(((a - 1) * 137.508 + (b === 2 ? 22 : 0)) % 360);
+  return s === 0 ? `hsl(${h} 40% 20%)` : s === 1 ? `hsl(${h} 62% ${b === 2 ? 60 : 72}%)` : `hsl(${h} 10% 42%)`;
+}
+function drawRegions(a, s, ox, oy, W, H) {
+  const R = M.reg, gs = groupStatus(tNow());
+  ctx.setTransform(s, 0, 0, s, ox, oy);
+  ctx.globalAlpha = a * 0.9;
+  for (const [g, p] of R.fill) { ctx.fillStyle = regColor(g, gs.st[g]); ctx.fill(p); }
+  ctx.globalAlpha = a;
+  ctx.lineWidth = dpr / s; ctx.strokeStyle = "rgba(0,0,0,.6)"; ctx.stroke(R.edge);
+  if (selG && R.fill.has(selG)) { ctx.lineWidth = 2.5 * dpr / s; ctx.strokeStyle = "#ffa348"; ctx.stroke(R.fill.get(selG)); }
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  const fs = Math.round(12 * dpr), pad = 4 * dpr, taken = [];
+  ctx.font = `600 ${fs}px system-ui, sans-serif`; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  ctx.lineJoin = "round";
+  for (const l of R.labels) {                      // biggest areas first; skip labels that would overlap
+    const x = l.x * s + ox, y = -l.y * s + oy;
+    if (x < -40 || y < -20 || x > W + 40 || y > H + 20) continue;
+    const t = groupName(l.g), w = ctx.measureText(t).width + 2 * pad, h = fs + 2 * pad;
+    if (taken.some((r) => Math.abs(r[0] - x) * 2 < r[2] + w && Math.abs(r[1] - y) * 2 < r[3] + h)) continue;
+    taken.push([x, y, w, h]);
+    const off = gs.st[l.g] === 0;
+    ctx.lineWidth = 3 * dpr; ctx.strokeStyle = off ? "rgba(0,0,0,.85)" : "rgba(255,255,255,.85)"; ctx.strokeText(t, x, y);
+    ctx.fillStyle = off ? "#fff" : "#000"; ctx.fillText(t, x, y);
+    if (taken.length > 400) break;
+  }
+  ctx.globalAlpha = 1;
+}
+
 // ---------- info card ----------
+function groupLine(gname, s, gs, W) {               // -> [status line, the day's outages]
+  const iv = gs.d?.g[gname] || [], m = gs.k.min;
+  let stt;
+  if (s === 0) { const cur = iv.find(([a, e]) => m >= a && m < e); stt = `${W} ${gname} — немає світла до ${hm(cur[1])}`; }
+  else { const nx = iv.filter(([a]) => a > m).sort((x, y) => x[0] - y[0])[0];
+    stt = nx ? `${W} ${gname} — світло є, наступне відключення ${hm(nx[0])}–${hm(nx[1])}` : `${W} ${gname} — світло є, відключень більше немає`; }
+  return [stt, iv.length ? "Відключення: " + iv.map(([a, e]) => `${hm(a)}–${hm(e)}`).join(", ") : "Цього дня відключень не заплановано"];
+}
 function showCard() {
   const c = $("card");
   drawIvs();
-  if (sel < 0) { c.style.display = "none"; return; }
+  if (sel < 0 && !selG) { c.style.display = "none"; return; }
+  if (sel < 0) {                                   // a group area
+    const t = tNow(), gs = groupStatus(t), s = gs.st[selG], gname = groupName(selG), W = groupWord();
+    const [stt, sub] = s < 0 ? [`${W} ${gname} — графіка на цей день ще немає`, ""] : groupLine(gname, s, gs, W);
+    c.querySelector(".addr").textContent = `Райони, де в більшості будинків ${W.toLowerCase()} ${gname}`;
+    c.querySelector(".st").textContent = stt; c.querySelector(".st").className = "st" + (s === 0 ? " off" : "");
+    c.querySelector(".sub").textContent = (sub ? sub + ". " : "") + "Наблизьте мапу, щоб побачити окремі будинки.";
+    c.style.display = "block";
+    return;
+  }
   const b = M.b[sel], t = tNow(), gs = groupStatus(t), [s, why] = status(sel, t, gs);
   const gname = groupName(b.g), W = groupWord();
   let stt = "", sub = "";
   if (why === 2) stt = `Аварійне відключення, орієнтовно до ${hm(kyiv(S.acc[city].get(sel) * 1000).min)}`;
   else if (cityNotin() && b.g === cityNotin()) stt = "Світло є — будинок не входить у графік відключень";
-  else if (!gname) stt = b.f & 8 ? "Львівобленерго не має цього номера будинку" : b.f & 2 ? "Для цієї вулиці ще немає даних" :
+  else if (!gname) stt = b.f & 8 ? `${WHO[src()]} не має цього номера будинку` : b.f & 2 ? "Для цієї вулиці ще немає даних" :
                         b.lab ? "Адресу не вдалося зіставити" : "Невідомо — немає адреси";
   else if (s < 0) stt = `${W} ${gname} — графіка на цей день ще немає`;
-  else {
-    const iv = gs.d?.g[gname] || [], m = gs.k.min;
-    if (s === 0) { const cur = iv.find(([a, e]) => m >= a && m < e); stt = `${W} ${gname} — немає світла до ${hm(cur[1])}`; }
-    else { const nx = iv.filter(([a]) => a > m).sort((x, y) => x[0] - y[0])[0];
-      stt = nx ? `${W} ${gname} — світло є, наступне відключення ${hm(nx[0])}–${hm(nx[1])}` : `${W} ${gname} — світло є, відключень більше немає`; }
-    sub = iv.length ? "Відключення: " + iv.map(([a, e]) => `${hm(a)}–${hm(e)}`).join(", ") : "Цього дня відключень не заплановано";
-  }
+  else [stt, sub] = groupLine(gname, s, gs, W);
   c.querySelector(".addr").textContent = b.lab || "(без адреси в OpenStreetMap)";
   c.querySelector(".st").textContent = stt; c.querySelector(".st").className = "st" + (s === 0 ? " off" : "");
   c.querySelector(".sub").textContent = sub;
@@ -324,6 +421,11 @@ function showCard() {
 }
 function pick(px, py) {
   const s = view.s, mx = view.cx + (px - wrap.clientWidth / 2) / s, my = view.cy - (py - wrap.clientHeight / 2) / s;
+  selG = 0;
+  if (regAlpha() >= 0.5) {
+    sel = -1; selG = M.reg.dg.get(Math.floor(mx / G) + "," + Math.floor(my / G)) || 0;
+    showCard(); redraw(); return;
+  }
   const tol = 14 / s; let best = -1, area = Infinity, near = -1, nd = tol * tol;
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   const gx = Math.floor(mx / G), gy = Math.floor(my / G), r = 1 + Math.ceil(tol / G);
@@ -386,7 +488,8 @@ cv.addEventListener("wheel", (e) => { e.preventDefault(); busy(); const p = pos(
 $("zin").onclick = () => zoomAt(2, wrap.clientWidth / 2, wrap.clientHeight / 2);
 $("zout").onclick = () => zoomAt(0.5, wrap.clientWidth / 2, wrap.clientHeight / 2);
 $("zall").onclick = () => { fitAll(); redraw(); };
-$("card").querySelector(".x").onclick = () => { sel = -1; showCard(); redraw(); };
+$("card").querySelector(".x").onclick = () => { sel = -1; selG = 0; showCard(); redraw(); };
+$("reg").onclick = () => { regOn = !regOn; if (!regOn) selG = 0; showCard(); redraw(); };
 
 // ---------- time slider ----------
 function span() {
@@ -425,8 +528,8 @@ function buildRuler() {
 }
 function drawIvs() {
   let html = "";
-  if (sel >= 0 && M) {
-    const gname = groupName(M.b[sel].g);
+  if ((sel >= 0 || selG) && M) {
+    const gname = groupName(sel >= 0 ? M.b[sel].g : selG);
     if (gname) for (const d of cityDays()) {
       const off = dayOffset(d.day) * 1440;
       for (const [a, b] of d.g[gname] || []) {
@@ -471,7 +574,7 @@ function updTime() {
   $("tl").textContent = (toff < 0 ? "Зараз, " : "") + `${WD[k.wd] || k.wd} ${hm(k.min)}` + (toff >= 0 && cur >= 1440 ? " (завтра)" : "");
   $("tl").className = toff < 0 ? "" : "future";
   $("now").style.visibility = toff < 0 ? "hidden" : "visible";
-  if (sel >= 0 && M) showCard();
+  if ((sel >= 0 || selG) && M) showCard();
   updRuler();
   redraw();
 }

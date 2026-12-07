@@ -3,17 +3,8 @@
    "osm": "area[\"name\"=\"Львів\"][\"boundary\"=\"administrative\"][\"admin_level\"=\"9\"]->.a;",
    "center": [49.8397, 24.0297], "radius_m": 0, "state_key": "state/loe-groups.json.gz", "legacy_keys": true},
   {"id": "drohobych", "name": "Дрогобич", "loe_city": 65, "osm_rel": 2122758},
-  {"id": "sheptytskyi", "name": "Шептицький", "loe_city": 2686, "osm_rel": 2819236},
-  {"id": "stryi", "name": "Стрий", "loe_city": 63, "osm_rel": 7986302},
-  {"id": "sambir", "name": "Самбір", "loe_city": 1460, "osm_rel": 5680238},
-  {"id": "boryslav", "name": "Борислав", "loe_city": 1181, "osm_rel": 2122756},
-  {"id": "truskavets", "name": "Трускавець", "loe_city": 1209, "osm_rel": 5550877},
-  {"id": "stebnyk", "name": "Стебник", "loe_city": 91, "osm_rel": 2122761},
-  {"id": "brody", "name": "Броди", "loe_city": 1, "osm_rel": 7283582},
-  {"id": "sokal", "name": "Сокаль", "loe_city": 110, "osm_rel": 8134443},
-  {"id": "horodok", "name": "Городок", "loe_city": 220, "osm_rel": 8014864},
-  {"id": "vynnyky", "name": "Винники", "loe_city": 1176, "osm_rel": 2108756},
   {"id": "kyiv", "name": "Київ", "source": "yasno", "yasno_region": 25, "yasno_dso": 902, "unit_mm": 1000,
    "tiles": [4, 4], "bbox": [50.20, 30.22, 50.60, 30.84],
-   "osm": "area[\"name\"=\"Київ\"][\"admin_level\"=\"4\"][\"boundary\"=\"administrative\"]->.a;"}
+   "osm": "area[\"name\"=\"Київ\"][\"admin_level\"=\"4\"][\"boundary\"=\"administrative\"]->.a;"},
+  {"id": "ivano-frankivsk", "name": "Івано-Франківськ", "source": "oeif", "oe_city": "Івано-Франківськ", "osm_rel": 2362670}
 ]
