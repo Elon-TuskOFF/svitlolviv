@@ -14,6 +14,7 @@ Env: SVITLO_URL (default https://svitlolviv.org), SVITLO_TOKEN (the Worker secre
 Building outlines: data/<city>/osm-*.json (fetch_osm.py; the workflow caches them for a week)."""
 import gzip, json, os, re, sys, threading, time, traceback, urllib.error, urllib.parse, urllib.request
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -234,10 +235,12 @@ OEIF = "https://be-svitlo.oe.if.ua"
 OUA = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) svitlolviv.org-map", "Accept": "application/json",
        "Content-Type": "application/json", "Origin": "https://svitlo.oe.if.ua"}
 
+OEIF_WORKERS, OEIF_PAUSE = 2, 0.5      # two lookups in flight, 0.5 s apart each: ~1.7 requests/s (they answer in ~0.8 s)
+
 class OeIf:
     """their outage site's address search: "<city>,<street>,<house>" -> queues (1.1 .. 6.2)"""
     def __init__(self, c):
-        self.city, self.pause, self.blocked, self.n = c["oe_city"], 1.0, 0, 0
+        self.city, self.pause, self.blocked, self.n = c["oe_city"], OEIF_PAUSE, 0, 0
     def search(self, street, house):
         """{queue: 1, ..} (several when the address spans queues: HTTP 300), {"none": 1} (address known, not in the
         hourly schedule), or None (address not found)"""
@@ -248,7 +251,7 @@ class OeIf:
                 self.n += 1
                 req = urllib.request.Request(f"{OEIF}/schedule-by-search", data=body, headers=OUA, method="POST")
                 with urllib.request.urlopen(req, timeout=60) as r: d = json.loads(r.read())
-                self.pause = max(1.0, self.pause * 0.97)
+                self.pause = max(OEIF_PAUSE, self.pause * 0.97)
                 cur = d.get("current") or {}
                 if cur.get("hasQueue") == "yes" and cur.get("queue"): return {f"{cur['queue']}.{cur.get('subQueue') or 1}": 1}
                 return {"none": 1}
@@ -323,13 +326,16 @@ def crawl_oeif(c, state, t_end, rep):
                 r = resolved[n] = [spell, int(time.time())]
             if r[0] is not None:
                 st = res.setdefault(n, {"name": n, "b": {}, "t": 0})
-                for h in houses:
-                    if time.time() > t_end - 60: break
-                    if kind == "new" and (h in st["b"] or f"{n}|{h}" in nohouse): continue
-                    g = lookup(r[0], h)
-                    if g is None: nohouse[f"{n}|{h}"] = int(time.time()); continue
-                    if st["b"].get(h) != g: changed = True
-                    st["b"][h] = g
+                want = [h for h in houses if not (kind == "new" and (h in st["b"] or f"{n}|{h}" in nohouse))]
+                def one(h, spell=r[0]):
+                    if time.time() > t_end - 60: return h, False, None
+                    return h, True, lookup(spell, h)
+                with ThreadPoolExecutor(OEIF_WORKERS) as ex:
+                    for h, ran, g in ex.map(one, want):
+                        if not ran: continue
+                        if g is None: nohouse[f"{n}|{h}"] = int(time.time()); continue
+                        if st["b"].get(h) != g: changed = True
+                        st["b"][h] = g
                 st["t"] = int(time.time())
             dirty = True; done += 1
             if changed: rep["changed"][c["id"]] += 1
